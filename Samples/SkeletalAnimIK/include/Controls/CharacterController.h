@@ -1,6 +1,7 @@
 #pragma once
 #include <cmath>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -105,6 +106,22 @@ namespace RAnimation
         std::map<std::string, std::shared_ptr<CharacterProfile>> profileCache; // by path
     };
 
+    // Top-down terrain raycast contract injected by CharacterSystem so Controls/ stays decoupled from Collision/.
+    struct TerrainProbeResult
+    {
+        bool hit = false;
+        glm::vec3 point = glm::vec3(0.0f);
+        glm::vec3 normal = glm::vec3(0.0f, 1.0f, 0.0f);
+    };
+
+    struct TerrainQuery
+    {
+        std::function<TerrainProbeResult(const glm::vec3& from, const glm::vec3& to)> raycast;
+        float maxSlopeAngleDeg = 45.0f;
+        float maxStepHeight = 0.35f;
+        bool previewOnly = false; // Edit mode: cast probe for debug draw without altering character position
+    };
+
     // What the states see (the SMManager user data). Inputs are read-only for them, AnimParams theirs.
     struct CharacterStateData
     {
@@ -165,7 +182,7 @@ namespace RAnimation
         void Die();
 
         // Per frame, before AnimationSystem::Update: Move -> feedback -> state machine -> ApplyVisuals.
-        void Update(float deltaTime, ModelAndInstanceData& scene);
+        void Update(float deltaTime, ModelAndInstanceData& scene, const TerrainQuery* terrain = nullptr);
 
         // Motion / armed / dead and the request table; moves the status changes since the last call into out.
         void BuildFeedback(ExecutionFeedback& out);
@@ -202,7 +219,7 @@ namespace RAnimation
             AnimSlot* fullBodySlot = nullptr;
         };
 
-        void Move(float deltaTime);
+        void Move(float deltaTime, const TerrainQuery* terrain);
         void ReadFeedback(ModelAndInstanceData& scene);
         void ApplyVisuals(ModelAndInstanceData& scene);
         GraphNodes* ResolveNodes(ModelAndInstanceData& scene);

@@ -1169,6 +1169,47 @@ void UserInterface::drawCollisionPanel(ModelAndInstanceData& modInstData)
     ImGui::Checkbox("Show AABB", &settings.showAABB);
     ImGui::SameLine();
     ImGui::Checkbox("Show shapes", &settings.showShapes);
+    ImGui::Checkbox("Show terrain triangles (Blue=Ground, Red=Wall)", &settings.showTerrainTriangles);
+
+    ImGui::SeparatorText("Terrain Spatial Partition (Jolt)");
+    const std::vector<std::string>& lods = collision->AvailableTerrainLods();
+    if (!lods.empty())
+    {
+        settings.terrainLodIndex = std::clamp(settings.terrainLodIndex, 0, static_cast<int>(lods.size()) - 1);
+        const char* preview = lods[static_cast<size_t>(settings.terrainLodIndex)].c_str();
+        ImGui::SetNextItemWidth(140.0f);
+        if (ImGui::BeginCombo("Terrain LOD", preview))
+        {
+            for (int i = 0; i < static_cast<int>(lods.size()); ++i)
+            {
+                const bool selected = (i == settings.terrainLodIndex);
+                if (ImGui::Selectable(lods[static_cast<size_t>(i)].c_str(), selected))
+                {
+                    settings.terrainLodIndex = i;
+                }
+                if (selected)
+                {
+                    ImGui::SetItemDefaultFocus();
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::Text("terrain meshes %u | tris %u | build %.2f ms | hit tris %u",
+                    collision->StaticMeshCount(),
+                    collision->StaticTriangleCount(),
+                    collision->LastStaticBuildMs(),
+                    collision->DebugTerrainTriangleCount());
+    }
+    else
+    {
+        ImGui::TextDisabled("no terrain mesh in scene");
+    }
+    ImGui::SetNextItemWidth(180.0f);
+    ImGui::SliderFloat("Max Step Height", &settings.maxStepHeight, 0.0f, 0.80f, "%.2f m");
+    ImGui::SetNextItemWidth(180.0f);
+    ImGui::SliderFloat("Max Slope Angle", &settings.maxSlopeAngleDeg, 5.0f, 80.0f, "%.1f deg");
+
+    ImGui::SeparatorText("Jolt Solver");
 
     CollisionThreadingPolicy& threading = collision->World().Threading();
     int mode = static_cast<int>(threading.mode);

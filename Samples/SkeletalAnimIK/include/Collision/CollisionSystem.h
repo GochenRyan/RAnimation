@@ -45,10 +45,14 @@ namespace RAnimation
         struct Settings
         {
             bool enabled = true;
-            bool pushApart = true;   // apply Resolve() deltas to the instances (half to each side)
-            bool showAABB = false;   // body bounds (white; red when the broad phase pairs it with another body)
-            bool showShapes = false; // sub-shape wireframes (white; red when the shape has a manifold) + penetration vectors
-            float lineBudgetFraction = 1.0f; // unused today; reserved for LOD of the wireframes
+            bool pushApart = true;             // apply Resolve() deltas to the instances (half to each side)
+            bool showAABB = false;             // body bounds (white; red when the broad phase pairs it with another body)
+            bool showShapes = false;           // sub-shape wireframes (white; red when the shape has a manifold) + penetration vectors
+            bool showTerrainTriangles = true;  // contacted / raycast-hit terrain triangles (blue = ground, red = wall)
+            int terrainLodIndex = 0;           // index into AvailableTerrainLods() (0 = LOD0, default original mesh)
+            float maxSlopeAngleDeg = 45.0f;    // max walkable slope angle in degrees (ground vs wall threshold)
+            float maxStepHeight = 0.35f;       // max stair/step height in metres the character can step up
+            float lineBudgetFraction = 1.0f;   // unused today; reserved for LOD of the wireframes
         };
 
         bool Init(uint32_t maxBodies, const CollisionThreadingPolicy& threading, std::string& outError);
@@ -79,7 +83,17 @@ namespace RAnimation
         std::span<const ContactEvent> ContactEvents() const { return mEvents; }
         // Line of sight: true when a static body lies on the segment.
         bool LineBlocked(const glm::vec3& from, const glm::vec3& to) const { return mWorld.RayCastStatic(from, to); }
+        // Top-down terrain raycast; optionally records the hit triangle into this frame's debug draw list.
+        bool RayCastTerrain(const glm::vec3& from, const glm::vec3& to, TerrainRayHit& outHit, bool recordForDebug = true);
+        void ClearRayTerrainHits() { mRayTerrainTris.clear(); }
+
         uint32_t StaticBodyCount() const { return mWorld.StaticCount(); }
+        uint32_t StaticMeshCount() const { return mWorld.StaticMeshCount(); }
+        uint32_t StaticTriangleCount() const { return mWorld.StaticTriangleCount(); }
+        double LastStaticBuildMs() const { return mWorld.LastStaticBuildMs(); }
+        bool HasTerrainMeshes() const { return mWorld.StaticMeshCount() > 0; }
+        const std::vector<std::string>& AvailableTerrainLods() const { return mAvailableLods; }
+        uint32_t DebugTerrainTriangleCount() const { return mLastTerrainTrianglesDrawn; }
         size_t TouchingPairs() const { return mMerger.TouchingOwnerPairs(); }
 
         Settings& GetSettings() { return mSettings; }
@@ -135,5 +149,9 @@ namespace RAnimation
         std::vector<ContactEvent> mPendingEvents; // Ends from body removals, delivered with the next Step
         std::vector<StaticColliderTag> mStaticTags; // by static index
         std::string mStaticsSignature;
+        std::string mLodPathsSignature;
+        std::vector<std::string> mAvailableLods;
+        std::vector<TerrainTriangleHit> mRayTerrainTris;
+        uint32_t mLastTerrainTrianglesDrawn = 0;
     };
 } // namespace RAnimation

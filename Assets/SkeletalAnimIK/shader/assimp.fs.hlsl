@@ -32,13 +32,15 @@ PSOutput main(PSInput input)
     float3 norm = normalize(input.normal);
 
     float diff = max(dot(norm, lightDir), 0.0);
+    float hemi = 0.28 + 0.12 * saturate(norm.y * 0.5 + 0.5);
+    float lighting = saturate(hemi + 0.65 * diff);
 
     float4 texColor = tex.Sample(samp, input.texCoord);
 
-    float3 result = texColor.rgb * diff * lightColor;
+    float3 result = texColor.rgb * input.color.rgb * lighting * lightColor;
 
     PSOutput output;
-    output.color = float4(result, texColor.a);
+    output.color = float4(result, texColor.a * input.color.a);
     output.id = input.pickID;
     return output;
 }

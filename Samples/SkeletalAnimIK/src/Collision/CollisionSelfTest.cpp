@@ -9,6 +9,7 @@
 
 #include <Collision/CollisionProfile.h>
 #include <Collision/CollisionWorld.h>
+#include <Model/UsdModelLoader.h>
 
 namespace RAnimation
 {
@@ -324,6 +325,124 @@ namespace RAnimation
             Check(events.empty(), "after removal Jolt's OnContactRemoved for the body is dropped (owner unknown)");
             world.Shutdown();
         }
+
+        void TestTerrainMeshAndRay()
+        {
+            fmt::print("\n-- terrain MeshShape, raycast, slope/step wall filter, USD LODs --\n");
+            CollisionWorld world;
+            std::string error;
+            CollisionThreadingPolicy single;
+            single.mode = CollisionThreadingPolicy::Mode::Single;
+            Check(world.Init(8, single, error), "world init");
+
+            // Build a small terrain mesh:
+            //   1) flat floor at y = 0, x in [-2, 2], z in [-2, 2] (normal +Y)
+            //   2) low step riser at z = -0.5, y in [0, 0.20] (normal +Z)
+            //   3) tall wall at z = -1.2, y in [0, 2.0] (normal +Z)
+            StaticMeshDesc mesh;
+            auto addQuad = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d)
+            {
+                const uint32_t base = static_cast<uint32_t>(mesh.vertices.size());
+                mesh.vertices.push_back(a);
+                mesh.vertices.push_back(b);
+                mesh.vertices.push_back(c);
+                mesh.vertices.push_back(d);
+                mesh.indices.insert(mesh.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+            };
+            // Floor (CCW viewed from +Y -> normal +Y)
+            addQuad({-2, 0, 2}, {2, 0, 2}, {2, 0, -2}, {-2, 0, -2});
+            // Low step riser at z = -0.5, height 0.20 (CCW viewed from +Z -> normal +Z)
+            addQuad({-2, 0, -0.5f}, {2, 0, -0.5f}, {2, 0.20f, -0.5f}, {-2, 0.20f, -0.5f});
+            // Tall wall at z = -1.2, height 2.0 (CCW viewed from +Z -> normal +Z)
+            addQuad({-2, 0, -1.2f}, {2, 0, -1.2f}, {2, 2.0f, -1.2f}, {-2, 2.0f, -1.2f});
+
+            Check(world.SetStaticScene({}, std::span<const StaticMeshDesc>(&mesh, 1), error), "build static MeshShape: " + error);
+            Check(world.StaticMeshCount() == 1 && world.StaticTriangleCount() == 6,
+                  fmt::format("mesh count={} tris={}", world.StaticMeshCount(), world.StaticTriangleCount()));
+
+            // Top-down raycast hits floor front face; bottom-up raycast ignores back face.
+            TerrainRayHit hit;
+            Check(world.RayCastTerrain({0, 1.0f, 0.5f}, {0, -1.0f, 0.5f}, hit) && hit.hit && Near(hit.point.y, 0.0f, 1e-4f) &&
+                          Near(hit.normal.y, 1.0f, 1e-4f) && hit.hasTriangle,
+                  "top-down ray hits floor triangle with +Y normal");
+            TerrainRayHit backHit;
+            Check(!world.RayCastTerrain({0, -1.0f, 0.5f}, {0, 1.0f, 0.5f}, backHit),
+                  "bottom-up ray ignores floor backface");
+
+            // Capsule touching the low 0.20m step riser:
+            //   - with maxStepHeight = 0.35m -> allowed to climb (no horizontal push)
+            //   - with maxStepHeight = 0.10m -> blocked as wall (positive Z push)
+            CollisionProfile p = CapsuleProfile(0.5f, 0.25f);
+            Check(world.AddBody(0, p, glm::vec3(0.0f, 0.0f, -0.35f), error), "capsule near low riser");
+            // Capsule centre at y = 0.30 (extends down to y = -0.45, overlapping floor and low riser at z = -0.5)
+            auto poseCapsule = [&](const glm::vec3& bodyPos, const glm::vec3& shapeCenter)
+            {
+                CollisionShapePose pose;
+                pose.position = shapeCenter;
+                world.SetBodyPose(0, bodyPos, std::span<const CollisionShapePose>(&pose, 1));
+            };
+
+            world.SetTerrainParams({45.0f, 0.35f});
+            poseCapsule({0.0f, 0.0f, -0.35f}, {0.0f, 0.30f, -0.35f});
+            world.Step(1.0f / 60.0f);
+            std::span<const CollisionPush> pushes = world.Resolve();
+            Check(pushes.empty(), "low riser (0.20m) <= maxStepHeight (0.35m) produces no wall push");
+            bool sawGround = false, sawWall = false;
+            for (const TerrainTriangleHit& t : world.ContactTerrainTriangles())
+            {
+                sawGround = sawGround || t.isGround;
+                sawWall = sawWall || !t.isGround;
+            }
+            Check(sawGround && sawWall, "contact triangles record both ground (blue) and riser wall (red)");
+
+            world.SetTerrainParams({45.0f, 0.10f});
+            poseCapsule({0.0f, 0.0f, -0.35f}, {0.0f, 0.30f, -0.35f});
+            world.Step(1.0f / 60.0f);
+            pushes = world.Resolve();
+            Check(pushes.size() == 1 && pushes[0].delta.z > 0.05f,
+                  fmt::format("low riser (0.20m) > maxStepHeight (0.10m) blocks with +Z push ({:.3f})",
+                              pushes.empty() ? 0.0f : pushes[0].delta.z));
+
+            // Tall wall (2.0m) always blocks even when maxStepHeight = 0.35m
+            world.SetTerrainParams({45.0f, 0.35f});
+            poseCapsule({0.0f, 0.0f, -1.05f}, {0.0f, 0.80f, -1.05f});
+            world.Step(1.0f / 60.0f);
+            pushes = world.Resolve();
+            Check(pushes.size() == 1 && pushes[0].delta.z > 0.05f,
+                  fmt::format("tall wall (2.0m) blocks with +Z push ({:.3f})",
+                              pushes.empty() ? 0.0f : pushes[0].delta.z));
+
+            world.Shutdown();
+
+            // Verify exported Contact_Lab & Tideworks USD LOD VariantSet loading.
+            const std::string labUsd = ASSETS_SRC_DIR "/SkeletalAnimIK/environments/contact_lab/Contact_Lab.static.usda";
+            const std::vector<std::string> labLods = QueryUsdLodVariants(labUsd);
+            Check(labLods.size() == 3 && labLods[0] == "LOD0" && labLods[1] == "LOD1" && labLods[2] == "LOD2",
+                  "Contact_Lab exposes LOD0/LOD1/LOD2 variants");
+            UsdCollisionMesh m0, m1, m2;
+            Check(LoadUsdCollisionMesh(labUsd, "LOD0", m0) && LoadUsdCollisionMesh(labUsd, "LOD1", m1) &&
+                          LoadUsdCollisionMesh(labUsd, "LOD2", m2),
+                  "Contact_Lab loads collision meshes for all 3 LODs");
+            Check(m0.indices.size() > m1.indices.size() && m1.indices.size() > m2.indices.size(),
+                  fmt::format("Contact_Lab triangle counts decrease: LOD0={} > LOD1={} > LOD2={}",
+                              m0.indices.size() / 3,
+                              m1.indices.size() / 3,
+                              m2.indices.size() / 3));
+
+            const std::string tideUsd = ASSETS_SRC_DIR "/SkeletalAnimIK/environments/tideworks/Tideworks.static.usda";
+            const std::vector<std::string> tideLods = QueryUsdLodVariants(tideUsd);
+            Check(tideLods.size() == 3 && tideLods[0] == "LOD0" && tideLods[1] == "LOD1" && tideLods[2] == "LOD2",
+                  "Tideworks exposes LOD0/LOD1/LOD2 variants");
+            UsdCollisionMesh t0, t1, t2;
+            const bool tideLoaded = LoadUsdCollisionMesh(tideUsd, "LOD0", t0) &&
+                                    LoadUsdCollisionMesh(tideUsd, "LOD1", t1) &&
+                                    LoadUsdCollisionMesh(tideUsd, "LOD2", t2);
+            Check(tideLoaded && t0.indices.size() > t1.indices.size() && t1.indices.size() > t2.indices.size(),
+                  fmt::format("Tideworks triangle counts decrease: LOD0={} > LOD1={} > LOD2={}",
+                              t0.indices.size() / 3,
+                              t1.indices.size() / 3,
+                              t2.indices.size() / 3));
+        }
     } // namespace
 
     int RunCollisionSelfTests()
@@ -337,6 +456,7 @@ namespace RAnimation
         TestPackedGroupSymmetry();
         TestContactMerger();
         TestStaticLayer();
+        TestTerrainMeshAndRay();
         fmt::print("\nCollision result: {}/{} passed\n", gChecks - gFails, gChecks);
         return gFails;
     }

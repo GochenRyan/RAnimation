@@ -513,7 +513,10 @@ namespace RAnimation
                 case CommandType::Interact: HandleInteraction(agent); break;
             }
         }
-        controller.Update(deltaTime, scene);
+        TerrainQuery effectiveTerrain = terrainQuery;
+        effectiveTerrain.previewOnly = paused;
+        const TerrainQuery* terrainPtr = effectiveTerrain.raycast ? &effectiveTerrain : nullptr;
+        controller.Update(deltaTime, scene, terrainPtr);
 
         // ExecutionFeedback: controller part + what only the intent layer knows (arrival, facing, blocked)
         std::vector<std::pair<RequestId, RequestStatus>> pending = std::move(agent.feedback.statusChanges);

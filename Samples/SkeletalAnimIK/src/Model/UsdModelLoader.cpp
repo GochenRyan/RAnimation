@@ -8,6 +8,7 @@
 #include "UsdConversion.h"
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -32,6 +33,7 @@
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usd/primRange.h>
+#include <pxr/usd/usd/variantSets.h>
 #include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/usdGeom/imageable.h>
 #include <pxr/usd/usdGeom/mesh.h>
@@ -39,6 +41,8 @@
 #include <pxr/usd/usdGeom/primvar.h>
 #include <pxr/usd/usdGeom/xformCache.h>
 #include <pxr/usd/usdGeom/metrics.h>
+#include <pxr/usd/usdShade/material.h>
+#include <pxr/usd/usdShade/materialBindingAPI.h>
 #include <pxr/usd/usdShade/shader.h>
 #include <pxr/usd/usdSkel/skeleton.h>
 #include <pxr/usd/usdSkel/bindingAPI.h>
@@ -235,7 +239,8 @@ namespace
                    const std::unordered_map<std::string, int>& jointToBoneId,
                    const std::string& diffuseTexName,
                    UsdLoadedModel& out,
-                   const glm::mat4& bake = glm::mat4(1.0f))
+                   const glm::mat4& bake = glm::mat4(1.0f),
+                   const glm::vec3& defaultColor = glm::vec3(1.0f))
     {
         const UsdPrim prim = usdMesh.GetPrim();
 
@@ -420,6 +425,10 @@ namespace
                     const GfVec3f c = displayColors[static_cast<size_t>(ci)];
                     v.color = glm::vec4(c[0], c[1], c[2], 1.0f);
                 }
+            }
+            else
+            {
+                v.color = glm::vec4(defaultColor, 1.0f);
             }
 
             // The 4 strongest bone influences from the per-point block. Exporters may author more (UAL
@@ -723,6 +732,110 @@ namespace
         return !prim.HasAttribute(TfToken("ranim:marker"));
     }
 
+    float linearToSrgbChannel(float x)
+    {
+        x = std::clamp(x, 0.0f, 1.0f);
+        return x <= 0.0031308f ? 12.92f * x : 1.055f * std::pow(x, 1.0f / 2.4f) - 0.055f;
+    }
+
+    // Per-mesh UsdShade material lookup: resolves either a connected UsdUVTexture on diffuseColor
+    // or a constant diffuseColor (converted from linear UsdPreviewSurface space to display sRGB
+    // to match 8-bit sRGB diffuse textures). Falls back to white with no texture when unbound.
+    void resolveMeshMaterial(const UsdPrim& meshPrim,
+                             UsdLoadedModel& out,
+                             std::unordered_map<std::string, std::string>& registeredTextures,
+                             std::string& outDiffuseTex,
+                             glm::vec3& outDiffuseColor)
+    {
+        outDiffuseTex.clear();
+        outDiffuseColor = glm::vec3(1.0f);
+
+        const UsdShadeMaterialBindingAPI bindApi(meshPrim);
+        const UsdShadeMaterial mat = bindApi.ComputeBoundMaterial();
+        if (!mat)
+        {
+            return;
+        }
+        const UsdShadeShader surface = mat.ComputeSurfaceSource();
+        if (!surface)
+        {
+            return;
+        }
+        const UsdShadeInput diffuseIn = surface.GetInput(TfToken("diffuseColor"));
+        if (!diffuseIn)
+        {
+            return;
+        }
+
+        UsdShadeConnectableAPI source;
+        TfToken sourceName;
+        UsdShadeAttributeType sourceType;
+        if (diffuseIn.GetConnectedSource(&source, &sourceName, &sourceType) && source)
+        {
+            const UsdShadeShader texShader(source.GetPrim());
+            TfToken id;
+            if (texShader && texShader.GetIdAttr().Get(&id) && id == TfToken("UsdUVTexture"))
+            {
+                const UsdShadeInput fileInput = texShader.GetInput(TfToken("file"));
+                SdfAssetPath assetPath;
+                if (fileInput && fileInput.Get(&assetPath))
+                {
+                    std::string resolved = assetPath.GetResolvedPath();
+                    if (resolved.empty())
+                    {
+                        resolved = assetPath.GetAssetPath();
+                    }
+                    if (!resolved.empty() && std::filesystem::exists(resolved))
+                    {
+                        auto it = registeredTextures.find(resolved);
+                        if (it != registeredTextures.end())
+                        {
+                            outDiffuseTex = it->second;
+                        }
+                        else
+                        {
+                            const std::string name = std::filesystem::path(resolved).filename().generic_string();
+                            registeredTextures.emplace(resolved, name);
+                            out.textures.push_back({name, resolved});
+                            outDiffuseTex = name;
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+
+        GfVec3f color(1.0f, 1.0f, 1.0f);
+        if (diffuseIn.Get(&color))
+        {
+            outDiffuseColor = glm::vec3(linearToSrgbChannel(color[0]),
+                                        linearToSrgbChannel(color[1]),
+                                        linearToSrgbChannel(color[2]));
+        }
+    }
+
+    // Finds the prim carrying the "lod" VariantSet (prefers defaultPrim, then first top-level child).
+    UsdPrim findLodVariantPrim(const UsdStageRefPtr& stage)
+    {
+        if (!stage)
+        {
+            return UsdPrim();
+        }
+        const UsdPrim def = stage->GetDefaultPrim();
+        if (def && def.GetVariantSets().HasVariantSet("lod"))
+        {
+            return def;
+        }
+        for (const UsdPrim& child : stage->GetPseudoRoot().GetChildren())
+        {
+            if (child.GetVariantSets().HasVariantSet("lod"))
+            {
+                return child;
+            }
+        }
+        return UsdPrim();
+    }
+
     // A stage without a Skeleton: one synthetic root node, no bones, no clips, and EVERY display mesh with
     // its stage-to-canonical * local-to-world baked into the vertices. DCC exporters put their unit / axis
     // conversion on the root prim (Maya unit="m": scale 0.01; Blender: Rx(-90)), so only the full
@@ -730,7 +843,7 @@ namespace
     bool loadStaticModel(const UsdStageRefPtr& stage, const std::string& assetUsdPath, UsdLoadedModel& out)
     {
         const glm::mat4 stageToCanonical = detail::usdconv::StageToCanonicalMatrix(stage);
-        const std::string diffuseTexName = findDiffuseTexture(stage, out);
+        std::unordered_map<std::string, std::string> registeredTextures;
 
         UsdGeomXformCache xformCache(UsdTimeCode::Default());
         int skipped = 0;
@@ -745,8 +858,11 @@ namespace
                 ++skipped;
                 continue;
             }
+            std::string meshDiffuseTex;
+            glm::vec3 meshDiffuseColor(1.0f);
+            resolveMeshMaterial(prim, out, registeredTextures, meshDiffuseTex, meshDiffuseColor);
             const glm::mat4 bake = stageToCanonical * GlmFromGf(xformCache.GetLocalToWorldTransform(prim));
-            buildMesh(UsdGeomMesh(prim), {}, diffuseTexName, out, bake);
+            buildMesh(UsdGeomMesh(prim), {}, meshDiffuseTex, out, bake, meshDiffuseColor);
         }
 
         if (out.meshes.empty())
@@ -759,9 +875,10 @@ namespace
         out.nodes = {{defaultPrim ? defaultPrim.GetPath().GetString() : std::string("/"), -1, glm::mat4(1.0f)}};
         out.rootTransform = glm::mat4(1.0f);
 
-        fmt::print("UsdModelLoader: loaded static '{}' - {} meshes ({} hidden / marker meshes skipped)\n",
+        fmt::print("UsdModelLoader: loaded static '{}' - {} meshes, {} textures ({} hidden / marker meshes skipped)\n",
                    assetUsdPath,
                    out.meshes.size(),
+                   out.textures.size(),
                    skipped);
         return true;
     }
@@ -840,5 +957,119 @@ namespace RAnimation
                    out.meshes.size(),
                    out.animClips.size());
         return true;
+    }
+
+    std::vector<std::string> QueryUsdLodVariants(const std::string& assetUsdPath)
+    {
+        detail::RegisterUsdPluginsOnce();
+        UsdStageRefPtr stage = UsdStage::Open(assetUsdPath, UsdStage::LoadNone);
+        if (!stage)
+        {
+            return {};
+        }
+        UsdPrim lodPrim = findLodVariantPrim(stage);
+        if (!lodPrim)
+        {
+            return {};
+        }
+        return lodPrim.GetVariantSet("lod").GetVariantNames();
+    }
+
+    bool LoadUsdCollisionMesh(const std::string& assetUsdPath, const std::string& lodVariant, UsdCollisionMesh& out)
+    {
+        detail::RegisterUsdPluginsOnce();
+        out.vertices.clear();
+        out.indices.clear();
+
+        UsdStageRefPtr stage = UsdStage::Open(assetUsdPath, UsdStage::LoadAll);
+        if (!stage)
+        {
+            fmt::print(stderr, fg(fmt::color::red), "UsdModelLoader: could not open collision stage '{}'\n", assetUsdPath);
+            return false;
+        }
+
+        if (!lodVariant.empty())
+        {
+            UsdPrim lodPrim = findLodVariantPrim(stage);
+            if (lodPrim)
+            {
+                UsdVariantSet vset = lodPrim.GetVariantSet("lod");
+                const std::vector<std::string> names = vset.GetVariantNames();
+                if (std::find(names.begin(), names.end(), lodVariant) != names.end())
+                {
+                    vset.SetVariantSelection(lodVariant);
+                }
+            }
+        }
+
+        const glm::mat4 stageToCanonical = detail::usdconv::StageToCanonicalMatrix(stage);
+        UsdGeomXformCache xformCache(UsdTimeCode::Default());
+
+        for (const UsdPrim& prim : stage->Traverse())
+        {
+            if (!prim.IsA<UsdGeomMesh>() || !isDisplayMesh(prim))
+            {
+                continue;
+            }
+            const UsdGeomMesh usdMesh(prim);
+            VtVec3fArray points;
+            VtIntArray faceVertexCounts;
+            VtIntArray faceVertexIndices;
+            usdMesh.GetPointsAttr().Get(&points);
+            usdMesh.GetFaceVertexCountsAttr().Get(&faceVertexCounts);
+            usdMesh.GetFaceVertexIndicesAttr().Get(&faceVertexIndices);
+            if (points.empty() || faceVertexIndices.empty())
+            {
+                continue;
+            }
+
+            GfMatrix4d geomBind(1.0);
+            UsdSkelBindingAPI(prim).GetGeomBindTransformAttr().Get(&geomBind);
+            const glm::mat4 bake = stageToCanonical * GlmFromGf(xformCache.GetLocalToWorldTransform(prim));
+            const bool bakeMirrors = glm::determinant(glm::mat3(bake)) < 0.0f;
+
+            const uint32_t baseVertex = static_cast<uint32_t>(out.vertices.size());
+            out.vertices.reserve(out.vertices.size() + points.size());
+            for (const GfVec3f& pt : points)
+            {
+                const GfVec3d p = geomBind.Transform(GfVec3d(pt));
+                const glm::vec4 wp = bake * glm::vec4(static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2]), 1.0f);
+                out.vertices.emplace_back(wp.x, wp.y, wp.z);
+            }
+
+            int corner = 0;
+            for (size_t f = 0; f < faceVertexCounts.size(); ++f)
+            {
+                const int count = faceVertexCounts[f];
+                for (int k = 1; k + 1 < count; ++k)
+                {
+                    const int i0 = faceVertexIndices[static_cast<size_t>(corner)];
+                    const int i1 = faceVertexIndices[static_cast<size_t>(bakeMirrors ? corner + k + 1 : corner + k)];
+                    const int i2 = faceVertexIndices[static_cast<size_t>(bakeMirrors ? corner + k : corner + k + 1)];
+                    if (i0 < 0 || i1 < 0 || i2 < 0 ||
+                        i0 >= static_cast<int>(points.size()) ||
+                        i1 >= static_cast<int>(points.size()) ||
+                        i2 >= static_cast<int>(points.size()) ||
+                        i0 == i1 || i1 == i2 || i2 == i0)
+                    {
+                        continue;
+                    }
+                    const glm::vec3& v0 = out.vertices[baseVertex + static_cast<uint32_t>(i0)];
+                    const glm::vec3& v1 = out.vertices[baseVertex + static_cast<uint32_t>(i1)];
+                    const glm::vec3& v2 = out.vertices[baseVertex + static_cast<uint32_t>(i2)];
+                    const glm::vec3 cross = glm::cross(v1 - v0, v2 - v0);
+                    if (glm::dot(cross, cross) <= 1e-12f)
+                    {
+                        continue;
+                    }
+                    out.indices.push_back(baseVertex + static_cast<uint32_t>(i0));
+                    out.indices.push_back(baseVertex + static_cast<uint32_t>(i1));
+                    out.indices.push_back(baseVertex + static_cast<uint32_t>(i2));
+                }
+                corner += count;
+            }
+        }
+
+        return !out.indices.empty();
     }
 } // namespace RAnimation

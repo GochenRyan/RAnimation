@@ -1143,7 +1143,7 @@ namespace RAnimation
     }
 
     // Gameplay movement, owned here: the state machine only tells us how fast it wants to go.
-    void CharacterController::Move(float deltaTime)
+    void CharacterController::Move(float deltaTime, const TerrainQuery* terrain)
     {
         if (!mProfile || !mInstance)
         {
@@ -1174,19 +1174,103 @@ namespace RAnimation
         }
         mMotion.speed = speed;
 
-        // vertical: a simple floor at y = 0
-        if (mMotion.airborne)
+        if (terrain != nullptr && terrain->raycast)
         {
-            mMotion.verticalVelocity -= mProfile->gravity * deltaTime;
-            velocity.y = mMotion.verticalVelocity;
+            const float stepUp = std::clamp(terrain->maxStepHeight, 0.0f, 1.5f);
+            const float stepDown = std::max(stepUp, 0.35f);
+            const float minGroundNormalY = std::cos(glm::radians(std::clamp(terrain->maxSlopeAngleDeg, 0.0f, 89.0f)));
+
+            if (terrain->previewOnly)
+            {
+                const glm::vec3 rayFrom(mMotion.position.x, mMotion.position.y + stepUp + 0.02f, mMotion.position.z);
+                const glm::vec3 rayTo(mMotion.position.x, mMotion.position.y - stepDown, mMotion.position.z);
+                (void)terrain->raycast(rayFrom, rayTo);
+            }
+            else
+            {
+                const glm::vec3 prevPos = mMotion.position;
+                glm::vec3 candidatePos = prevPos + glm::vec3(velocity.x, 0.0f, velocity.z) * deltaTime;
+
+                if (!mMotion.airborne)
+                {
+                    // Standing on ground: do not apply gravity. Probe top-down from (pos + stepUp) to (pos - stepDown).
+                    mMotion.verticalVelocity = 0.0f;
+                    const glm::vec3 rayFrom(candidatePos.x, prevPos.y + stepUp + 0.02f, candidatePos.z);
+                    const glm::vec3 rayTo(candidatePos.x, prevPos.y - stepDown, candidatePos.z);
+                    const TerrainProbeResult hit = terrain->raycast(rayFrom, rayTo);
+                    if (hit.hit)
+                    {
+                        const float deltaY = hit.point.y - prevPos.y;
+                        const bool walkableSlope = hit.normal.y >= minGroundNormalY;
+                        const bool climbableStep = deltaY <= stepUp + 0.01f;
+                        if (walkableSlope && climbableStep)
+                        {
+                            candidatePos.y = hit.point.y;
+                            mMotion.grounded = true;
+                            mMotion.airborne = false;
+                        }
+                        else
+                        {
+                            // Steep slope or stair taller than maxStepHeight: block horizontal advance and hold ground.
+                            candidatePos = prevPos;
+                            const glm::vec3 holdFrom(prevPos.x, prevPos.y + stepUp + 0.02f, prevPos.z);
+                            const glm::vec3 holdTo(prevPos.x, prevPos.y - stepDown, prevPos.z);
+                            const TerrainProbeResult holdHit = terrain->raycast(holdFrom, holdTo);
+                            if (holdHit.hit && holdHit.normal.y >= minGroundNormalY && holdHit.point.y <= prevPos.y + stepUp + 0.01f)
+                            {
+                                candidatePos.y = holdHit.point.y;
+                            }
+                            mMotion.grounded = true;
+                            mMotion.airborne = false;
+                        }
+                    }
+                    else
+                    {
+                        // Stepped off a ledge: leave ground and start falling under gravity.
+                        mMotion.grounded = false;
+                        mMotion.airborne = true;
+                        mMotion.verticalVelocity -= mProfile->gravity * deltaTime;
+                        candidatePos.y = prevPos.y + mMotion.verticalVelocity * deltaTime;
+                    }
+                }
+                else
+                {
+                    // Airborne: integrate gravity; only snap to ground while descending (vy <= 0).
+                    mMotion.verticalVelocity -= mProfile->gravity * deltaTime;
+                    candidatePos.y = prevPos.y + mMotion.verticalVelocity * deltaTime;
+                    if (mMotion.verticalVelocity <= 0.0f)
+                    {
+                        const glm::vec3 rayFrom(candidatePos.x, prevPos.y + std::max(0.15f, stepUp * 0.5f), candidatePos.z);
+                        const glm::vec3 rayTo(candidatePos.x, candidatePos.y - 0.05f, candidatePos.z);
+                        const TerrainProbeResult hit = terrain->raycast(rayFrom, rayTo);
+                        if (hit.hit && hit.normal.y >= minGroundNormalY && hit.point.y >= candidatePos.y - 0.05f)
+                        {
+                            candidatePos.y = hit.point.y;
+                            mMotion.verticalVelocity = 0.0f;
+                            mMotion.airborne = false;
+                            mMotion.grounded = true;
+                        }
+                    }
+                }
+                mMotion.position = candidatePos;
+            }
         }
-        mMotion.position += velocity * deltaTime;
-        if (mMotion.airborne && mMotion.position.y <= 0.0f && mMotion.verticalVelocity <= 0.0f)
+        else
         {
-            mMotion.position.y = 0.0f;
-            mMotion.verticalVelocity = 0.0f;
-            mMotion.airborne = false;
-            mMotion.grounded = true;
+            // Fallback (scenes without terrain meshes, e.g. unit tests): simple floor at y = 0.
+            if (mMotion.airborne)
+            {
+                mMotion.verticalVelocity -= mProfile->gravity * deltaTime;
+                velocity.y = mMotion.verticalVelocity;
+            }
+            mMotion.position += velocity * deltaTime;
+            if (mMotion.airborne && mMotion.position.y <= 0.0f && mMotion.verticalVelocity <= 0.0f)
+            {
+                mMotion.position.y = 0.0f;
+                mMotion.verticalVelocity = 0.0f;
+                mMotion.airborne = false;
+                mMotion.grounded = true;
+            }
         }
 
         s.mWorldPosition = mMotion.position;
@@ -1274,7 +1358,7 @@ namespace RAnimation
         mFeedback.fullBodyIdle = nodes->fullBodySlot == nullptr || nodes->fullBodySlot->IsIdle();
     }
 
-    void CharacterController::Update(float deltaTime, ModelAndInstanceData& scene)
+    void CharacterController::Update(float deltaTime, ModelAndInstanceData& scene, const TerrainQuery* terrain)
     {
         if (!mManager || !mInstance)
         {
@@ -1288,7 +1372,7 @@ namespace RAnimation
             return;
         }
         mLastDeltaTime = deltaTime;
-        Move(deltaTime);
+        Move(deltaTime, terrain);
         ReadFeedback(scene);
         mManager->Update(deltaTime);
         UpdateRequests();

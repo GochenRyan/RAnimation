@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <mutex>
@@ -23,6 +24,7 @@
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/ObjectLayerPairFilterTable.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayerInterfaceTable.h>
 #include <Jolt/Physics/Collision/BroadPhase/ObjectVsBroadPhaseLayerFilterTable.h>
@@ -30,6 +32,7 @@
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/MutableCompoundShape.h>
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Collision/RayCast.h>
@@ -97,11 +100,28 @@ namespace RAnimation
         const JPH::BroadPhaseLayer kBpNonMoving(1);
         constexpr uint32_t kMaxStaticBodies = 2048;
         constexpr uint32_t kMaxDebugContacts = 4096;
+        constexpr uint32_t kMaxDebugTerrainTris = 4096;
         constexpr uint32_t kMaxShapesPerBody = 32; // ContactShapeMask is a uint32 bit set
 
         inline double MicrosSince(std::chrono::steady_clock::time_point t0)
         {
             return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+        }
+
+        inline void AtomicMaxFloat(std::atomic<float>& dst, float value)
+        {
+            float cur = dst.load(std::memory_order_relaxed);
+            while (value > cur && !dst.compare_exchange_weak(cur, value, std::memory_order_relaxed))
+            {
+            }
+        }
+
+        inline void AtomicMinFloat(std::atomic<float>& dst, float value)
+        {
+            float cur = dst.load(std::memory_order_relaxed);
+            while (value < cur && !dst.compare_exchange_weak(cur, value, std::memory_order_relaxed))
+            {
+            }
         }
     } // namespace
 
@@ -119,12 +139,20 @@ namespace RAnimation
         struct Accumulator
         {
             std::atomic<float> dx{0.0f}, dy{0.0f}, dz{0.0f};
+            // Max-per-direction wall pushes from static terrain MeshShapes (avoids multiplying depenetration
+            // when several bone sub-shapes touch the same wall simultaneously).
+            std::atomic<float> wallPosX{0.0f}, wallNegX{0.0f};
+            std::atomic<float> wallPosZ{0.0f}, wallNegZ{0.0f};
             std::atomic<uint32_t> shapeMask{0};
             void Reset()
             {
                 dx.store(0.0f, std::memory_order_relaxed);
                 dy.store(0.0f, std::memory_order_relaxed);
                 dz.store(0.0f, std::memory_order_relaxed);
+                wallPosX.store(0.0f, std::memory_order_relaxed);
+                wallNegX.store(0.0f, std::memory_order_relaxed);
+                wallPosZ.store(0.0f, std::memory_order_relaxed);
+                wallNegZ.store(0.0f, std::memory_order_relaxed);
                 shapeMask.store(0, std::memory_order_relaxed);
             }
             void Add(const glm::vec3& v, uint32_t shapeBit)
@@ -134,10 +162,31 @@ namespace RAnimation
                 dz.fetch_add(v.z, std::memory_order_relaxed);
                 shapeMask.fetch_or(shapeBit, std::memory_order_relaxed);
             }
+            void AddWallPush(const glm::vec3& v, uint32_t shapeBit)
+            {
+                if (v.x > 0.0f)
+                {
+                    AtomicMaxFloat(wallPosX, v.x);
+                }
+                else if (v.x < 0.0f)
+                {
+                    AtomicMinFloat(wallNegX, v.x);
+                }
+                if (v.z > 0.0f)
+                {
+                    AtomicMaxFloat(wallPosZ, v.z);
+                }
+                else if (v.z < 0.0f)
+                {
+                    AtomicMinFloat(wallNegZ, v.z);
+                }
+                shapeMask.fetch_or(shapeBit, std::memory_order_relaxed);
+            }
         };
 
         bool initialized = false;
         CollisionThreadingPolicy threading;
+        TerrainCollisionParams terrainParams;
         int poolThreads = 0;
 
         std::unique_ptr<JPH::TempAllocatorImpl> tempAllocator;
@@ -154,10 +203,16 @@ namespace RAnimation
 
         std::mutex contactMutex;
         std::vector<CollisionContactDebug> contacts;
+        std::vector<TerrainTriangleHit> contactTerrainTris;
 
-        // static level boxes, and BodyID -> owner (slot or kStaticOwnerBit | index) for the contact records. The
-        // map changes on the main thread only, never during Update, so the callbacks read it without a lock.
+        // static level boxes & terrain meshes, and BodyID -> owner (slot or kStaticOwnerBit | index) for the
+        // contact records. The map changes on the main thread only, never during Update, so the callbacks read
+        // it without a lock.
         std::vector<JPH::BodyID> statics;
+        std::vector<bool> staticIsMesh;
+        uint32_t staticMeshCount = 0;
+        uint32_t staticTriangleCount = 0;
+        double lastStaticBuildMs = 0.0;
         std::unordered_map<uint32_t, uint32_t> ownerByBody;
         std::mutex eventMutex;
         std::vector<RawContactEvent> rawEvents;
@@ -408,6 +463,7 @@ namespace RAnimation
             {
                 std::lock_guard<std::mutex> lock(contactMutex);
                 contacts.clear();
+                contactTerrainTris.clear();
             }
             manifoldCount.store(0, std::memory_order_relaxed);
 
@@ -445,7 +501,13 @@ namespace RAnimation
                 {
                     continue;
                 }
-                glm::vec3 delta(a.dx.load(std::memory_order_relaxed), 0.0f, a.dz.load(std::memory_order_relaxed));
+                glm::vec3 delta(a.dx.load(std::memory_order_relaxed) +
+                                        a.wallPosX.load(std::memory_order_relaxed) +
+                                        a.wallNegX.load(std::memory_order_relaxed),
+                                0.0f,
+                                a.dz.load(std::memory_order_relaxed) +
+                                        a.wallPosZ.load(std::memory_order_relaxed) +
+                                        a.wallNegZ.load(std::memory_order_relaxed));
                 if (glm::dot(delta, delta) > 0.0f)
                 {
                     pushes.push_back({slot, delta});
@@ -473,19 +535,24 @@ namespace RAnimation
                 bi.DestroyBody(id);
             }
             statics.clear();
+            staticIsMesh.clear();
+            staticMeshCount = 0;
+            staticTriangleCount = 0;
+            lastStaticBuildMs = 0.0;
         }
 
-        bool SetStaticBoxesImpl(std::span<const StaticBoxDesc> boxes, std::string& outError)
+        bool SetStaticSceneImpl(std::span<const StaticBoxDesc> boxes, std::span<const StaticMeshDesc> meshes, std::string& outError)
         {
             if (!initialized)
             {
                 outError = "CollisionWorld is not initialized";
                 return false;
             }
+            const auto t0 = std::chrono::steady_clock::now();
             ClearStatics();
-            if (boxes.size() > kMaxStaticBodies)
+            if (boxes.size() + meshes.size() > kMaxStaticBodies)
             {
-                outError = fmt::format("{} static boxes (max {})", boxes.size(), kMaxStaticBodies);
+                outError = fmt::format("{} static bodies (max {})", boxes.size() + meshes.size(), kMaxStaticBodies);
                 return false;
             }
             JPH::BodyInterface& bi = physics->GetBodyInterface();
@@ -496,19 +563,66 @@ namespace RAnimation
                 const float convexRadius = std::min(JPH::cDefaultConvexRadius, 0.5f * std::min({half.x, half.y, half.z}));
                 JPH::BodyCreationSettings bcs(new JPH::BoxShape(ToJph(half), convexRadius), ToJph(b.center), ToJph(glm::normalize(b.rotation)),
                                               JPH::EMotionType::Static, kLayerStatic);
-                const uint32_t owner = kStaticOwnerBit | static_cast<uint32_t>(i);
+                const uint32_t owner = kStaticOwnerBit | static_cast<uint32_t>(statics.size());
                 bcs.mUserData = owner;
                 JPH::Body* body = bi.CreateBody(bcs);
                 if (body == nullptr)
                 {
-                    outError = "Jolt could not create a static body";
+                    outError = "Jolt could not create a static box body";
                     return false;
                 }
                 bi.AddBody(body->GetID(), JPH::EActivation::DontActivate);
                 statics.push_back(body->GetID());
+                staticIsMesh.push_back(false);
                 ownerByBody[body->GetID().GetIndexAndSequenceNumber()] = owner;
             }
+            for (size_t i = 0; i < meshes.size(); ++i)
+            {
+                const StaticMeshDesc& m = meshes[i];
+                if (m.vertices.empty() || m.indices.size() < 3)
+                {
+                    continue;
+                }
+                JPH::VertexList jVerts;
+                jVerts.reserve(m.vertices.size());
+                for (const glm::vec3& v : m.vertices)
+                {
+                    jVerts.emplace_back(v.x, v.y, v.z);
+                }
+                JPH::IndexedTriangleList jTris;
+                jTris.reserve(m.indices.size() / 3);
+                for (size_t k = 0; k + 2 < m.indices.size(); k += 3)
+                {
+                    jTris.emplace_back(m.indices[k], m.indices[k + 1], m.indices[k + 2]);
+                }
+                JPH::MeshShapeSettings settings(std::move(jVerts), std::move(jTris));
+                settings.mMaxTrianglesPerLeaf = 8;
+                settings.mBuildQuality = JPH::MeshShapeSettings::EBuildQuality::FavorRuntimePerformance;
+                JPH::ShapeSettings::ShapeResult result = settings.Create();
+                if (result.HasError())
+                {
+                    outError = fmt::format("MeshShape[{}]: {}", i, result.GetError().c_str());
+                    return false;
+                }
+                JPH::BodyCreationSettings bcs(result.Get(), JPH::RVec3::sZero(), JPH::Quat::sIdentity(),
+                                              JPH::EMotionType::Static, kLayerStatic);
+                const uint32_t owner = kStaticOwnerBit | static_cast<uint32_t>(statics.size());
+                bcs.mUserData = owner;
+                JPH::Body* body = bi.CreateBody(bcs);
+                if (body == nullptr)
+                {
+                    outError = "Jolt could not create a static mesh body";
+                    return false;
+                }
+                bi.AddBody(body->GetID(), JPH::EActivation::DontActivate);
+                statics.push_back(body->GetID());
+                staticIsMesh.push_back(true);
+                ownerByBody[body->GetID().GetIndexAndSequenceNumber()] = owner;
+                ++staticMeshCount;
+                staticTriangleCount += static_cast<uint32_t>(m.indices.size() / 3);
+            }
             physics->OptimizeBroadPhase();
+            lastStaticBuildMs = MicrosSince(t0) * 0.001;
             return true;
         }
 
@@ -529,6 +643,60 @@ namespace RAnimation
             if (outFraction != nullptr)
             {
                 *outFraction = hit.mFraction;
+            }
+            return true;
+        }
+
+        bool RayCastTerrainImpl(const glm::vec3& from, const glm::vec3& to, TerrainRayHit& outHit) const
+        {
+            outHit = TerrainRayHit{};
+            if (!initialized || statics.empty())
+            {
+                return false;
+            }
+            const glm::vec3 dir = to - from;
+            const JPH::RRayCast ray(JPH::RVec3(from.x, from.y, from.z), ToJph(dir));
+            JPH::RayCastSettings settings;
+            settings.mBackFaceModeTriangles = JPH::EBackFaceMode::IgnoreBackFaces;
+            settings.mBackFaceModeConvex = JPH::EBackFaceMode::IgnoreBackFaces;
+            settings.mTreatConvexAsSolid = true;
+
+            JPH::ClosestHitCollisionCollector<JPH::CastRayCollector> collector;
+            const JPH::SpecifiedBroadPhaseLayerFilter bpFilter(kBpNonMoving);
+            const JPH::SpecifiedObjectLayerFilter layerFilter(kLayerStatic);
+            physics->GetNarrowPhaseQuery().CastRay(ray, settings, collector, bpFilter, layerFilter);
+            if (!collector.HadHit())
+            {
+                return false;
+            }
+            const JPH::RayCastResult& hit = collector.mHit;
+            outHit.hit = true;
+            outHit.fraction = hit.mFraction;
+            outHit.point = from + dir * hit.mFraction;
+
+            JPH::BodyLockRead lock(physics->GetBodyLockInterface(), hit.mBodyID);
+            if (lock.Succeeded())
+            {
+                const JPH::Body& body = lock.GetBody();
+                const JPH::Shape* shape = body.GetShape();
+                if (shape != nullptr && shape->GetSubType() == JPH::EShapeSubType::Mesh)
+                {
+                    JPH::Shape::SupportingFace face;
+                    shape->GetSupportingFace(hit.mSubShapeID2, JPH::Vec3::sZero(), JPH::Vec3::sOne(), JPH::Mat44::sIdentity(), face);
+                    if (face.size() == 3)
+                    {
+                        outHit.hasTriangle = true;
+                        outHit.v0 = ToGlm(face[0]);
+                        outHit.v1 = ToGlm(face[1]);
+                        outHit.v2 = ToGlm(face[2]);
+                        const glm::vec3 cross = glm::cross(outHit.v1 - outHit.v0, outHit.v2 - outHit.v0);
+                        const float len = glm::length(cross);
+                        outHit.normal = len > 1e-8f ? cross / len : glm::vec3(0.0f, 1.0f, 0.0f);
+                        return true;
+                    }
+                }
+                const JPH::RVec3 worldPoint(outHit.point.x, outHit.point.y, outHit.point.z);
+                outHit.normal = ToGlm(body.GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, worldPoint));
             }
             return true;
         }
@@ -578,8 +746,76 @@ namespace RAnimation
                     static2 ? 0u : static_cast<const JPH::CompoundShape*>(body2.GetShape())->GetSubShapeIndexFromID(manifold.mSubShapeID2, remainder);
 
             // mWorldSpaceNormal points from body 1 to body 2: moving body 2 by normal * depth separates them.
-            // Character vs character: half each. Character vs static: the character takes all of it (7.2).
             const glm::vec3 n = ToGlm(manifold.mWorldSpaceNormal);
+
+            // Character vs static terrain MeshShape: record the hit triangle (ground = blue, wall = red)
+            // and apply horizontal pushback ONLY for non-ground walls taller than maxStepHeight.
+            const bool mesh1 = static1 && ((slot1 & ~kStaticOwnerBit) < staticIsMesh.size()) && staticIsMesh[slot1 & ~kStaticOwnerBit];
+            const bool mesh2 = static2 && ((slot2 & ~kStaticOwnerBit) < staticIsMesh.size()) && staticIsMesh[slot2 & ~kStaticOwnerBit];
+            if (mesh1 || mesh2)
+            {
+                const JPH::Body& terrainBody = mesh1 ? body1 : body2;
+                const JPH::Body& charBody = mesh1 ? body2 : body1;
+                const JPH::SubShapeID terrainSub = mesh1 ? manifold.mSubShapeID1 : manifold.mSubShapeID2;
+                const uint32_t charSlot = mesh1 ? slot2 : slot1;
+                const uint32_t charShape = mesh1 ? shape2 : shape1;
+                const glm::vec3 pushDirOnChar = mesh1 ? n : -n;
+
+                glm::vec3 triNormal = pushDirOnChar;
+                float triMaxY = std::numeric_limits<float>::infinity();
+                bool gotTri = false;
+                TerrainTriangleHit triHit;
+
+                JPH::Shape::SupportingFace face;
+                terrainBody.GetShape()->GetSupportingFace(terrainSub, JPH::Vec3::sZero(), JPH::Vec3::sOne(), JPH::Mat44::sIdentity(), face);
+                if (face.size() == 3)
+                {
+                    triHit.v0 = ToGlm(face[0]);
+                    triHit.v1 = ToGlm(face[1]);
+                    triHit.v2 = ToGlm(face[2]);
+                    const glm::vec3 cross = glm::cross(triHit.v1 - triHit.v0, triHit.v2 - triHit.v0);
+                    const float len = glm::length(cross);
+                    if (len > 1e-8f)
+                    {
+                        triNormal = cross / len;
+                    }
+                    triMaxY = std::max({triHit.v0.y, triHit.v1.y, triHit.v2.y});
+                    gotTri = true;
+                }
+
+                const float minGroundNormalY = std::cos(glm::radians(std::clamp(terrainParams.maxSlopeAngleDeg, 0.0f, 89.0f)));
+                const bool isGround = triNormal.y >= minGroundNormalY;
+
+                if (gotTri)
+                {
+                    triHit.normal = triNormal;
+                    triHit.isGround = isGround;
+                    std::lock_guard<std::mutex> lock(contactMutex);
+                    if (contactTerrainTris.size() < kMaxDebugTerrainTris)
+                    {
+                        contactTerrainTris.push_back(triHit);
+                    }
+                }
+
+                manifoldCount.fetch_add(1, std::memory_order_relaxed);
+                if (isGround)
+                {
+                    return; // ground support is handled by top-down raycast; never push character down slopes
+                }
+
+                // Allow stepping up onto risers whose top edge sits within maxStepHeight above the character's feet.
+                const float charFootY = charBody.GetPosition().GetY();
+                if (gotTri && triMaxY <= charFootY + terrainParams.maxStepHeight + 0.02f)
+                {
+                    return;
+                }
+
+                const glm::vec3 push = pushDirOnChar * manifold.mPenetrationDepth;
+                accum[charSlot].AddWallPush(push, charShape < 32 ? (1u << charShape) : 0u);
+                return;
+            }
+
+            // Character vs character: half each. Character vs static box: the character takes all of it (7.2).
             const float share = (static1 || static2) ? 1.0f : 0.5f;
             const glm::vec3 push = n * (share * manifold.mPenetrationDepth);
             if (!static1)
@@ -648,9 +884,16 @@ namespace RAnimation
     void CollisionWorld::RemoveBody(uint32_t slot) { mImpl->RemoveBodyImpl(slot); }
     bool CollisionWorld::SetStaticBoxes(std::span<const StaticBoxDesc> boxes, std::string& outError)
     {
-        return mImpl->SetStaticBoxesImpl(boxes, outError);
+        return mImpl->SetStaticSceneImpl(boxes, {}, outError);
+    }
+    bool CollisionWorld::SetStaticScene(std::span<const StaticBoxDesc> boxes, std::span<const StaticMeshDesc> meshes, std::string& outError)
+    {
+        return mImpl->SetStaticSceneImpl(boxes, meshes, outError);
     }
     uint32_t CollisionWorld::StaticCount() const { return static_cast<uint32_t>(mImpl->statics.size()); }
+    uint32_t CollisionWorld::StaticMeshCount() const { return mImpl->staticMeshCount; }
+    uint32_t CollisionWorld::StaticTriangleCount() const { return mImpl->staticTriangleCount; }
+    double CollisionWorld::LastStaticBuildMs() const { return mImpl->lastStaticBuildMs; }
     std::vector<RawContactEvent> CollisionWorld::TakeContactEvents()
     {
         std::lock_guard<std::mutex> lock(mImpl->eventMutex);
@@ -662,6 +905,13 @@ namespace RAnimation
     {
         return mImpl->RayCastStaticImpl(from, to, outFraction);
     }
+    bool CollisionWorld::RayCastTerrain(const glm::vec3& from, const glm::vec3& to, TerrainRayHit& outHit) const
+    {
+        return mImpl->RayCastTerrainImpl(from, to, outHit);
+    }
+    void CollisionWorld::SetTerrainParams(const TerrainCollisionParams& params) { mImpl->terrainParams = params; }
+    const TerrainCollisionParams& CollisionWorld::TerrainParams() const { return mImpl->terrainParams; }
+    std::span<const TerrainTriangleHit> CollisionWorld::ContactTerrainTriangles() const { return mImpl->contactTerrainTris; }
     bool CollisionWorld::HasBody(uint32_t slot) const
     {
         return mImpl->initialized && slot < mImpl->slots.size() && mImpl->slots[slot].used;

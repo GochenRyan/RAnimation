@@ -1,0 +1,53 @@
+#usda 1.0
+(
+    defaultPrim = "Scene"
+    doc = "SkeletalAnimIK Contact Lab level. Static layer: Contact_Lab.static.usda (LOD0/LOD1/LOD2)."
+    metersPerUnit = 1
+    subLayers = [
+        @../environments/contact_lab/Contact_Lab.static.usda@
+    ]
+    upAxis = "Y"
+)
+
+def Xform "Scene" (
+    customData = {
+        dictionary ranim = {
+            int activeCamera = 0
+            dictionary cam0 = {
+                float far = 500
+                float fov = 60
+                float near = 0.1
+                float pitch = -38
+                float3 position = (-4.5, 11.5, 17.5)
+                float yaw = 270
+            }
+        }
+    }
+)
+{
+    def Xform "Instance_0" (
+        doc = "player"
+        customData = {
+            dictionary ranim = {
+                dictionary agent = {
+                    float fovHalfDeg = 60.0
+                    bool possessed = 1
+                    float proximityRadius = 8.0
+                    float sightRange = 20.0
+                    float tickHz = 0.0
+                    string tree = ""
+                }
+                int animClipNr = 0
+                float animPhase = 0
+                uint64 entityId = 1
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-3.0, 0.01, 8.2)
+        float3 xformOp:rotateXYZ = (0, 0, 0)
+        float3 xformOp:scale = (1, 1, 1)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+}

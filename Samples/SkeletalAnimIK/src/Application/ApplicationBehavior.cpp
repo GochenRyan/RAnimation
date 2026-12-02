@@ -61,12 +61,32 @@ void Application::updateAgents(float deltaTime)
     // line-of-sight query; both empty when collision is off.
     PerceptionInputs perception;
     perception.staticLayers = &scene.miStaticLayers;
+    mCharacterSystem.terrainQuery = TerrainQuery{};
     if (mCollisionSystem.IsInitialized() && mCollisionSystem.GetSettings().enabled)
     {
-        // a freshly imported level must block sight in its very first frame too
+        // a freshly imported level must block sight and support ground raycasts in its very first frame too
         mCollisionSystem.SyncStatics(scene);
+        mCollisionSystem.ClearRayTerrainHits();
         perception.contacts = mCollisionSystem.ContactEvents();
         perception.lineBlocked = [this](const glm::vec3& from, const glm::vec3& to) { return mCollisionSystem.LineBlocked(from, to); };
+        if (mCollisionSystem.HasTerrainMeshes())
+        {
+            const CollisionSystem::Settings& cs = mCollisionSystem.GetSettings();
+            mCharacterSystem.terrainQuery.maxSlopeAngleDeg = cs.maxSlopeAngleDeg;
+            mCharacterSystem.terrainQuery.maxStepHeight = cs.maxStepHeight;
+            mCharacterSystem.terrainQuery.raycast = [this](const glm::vec3& from, const glm::vec3& to) -> TerrainProbeResult
+            {
+                TerrainRayHit hit;
+                TerrainProbeResult out;
+                if (mCollisionSystem.RayCastTerrain(from, to, hit, true))
+                {
+                    out.hit = true;
+                    out.point = hit.point;
+                    out.normal = hit.normal;
+                }
+                return out;
+            };
+        }
     }
     mCharacterSystem.Update(deltaTime, scene, mSceneEditor.IsEditMode(), perception);
 

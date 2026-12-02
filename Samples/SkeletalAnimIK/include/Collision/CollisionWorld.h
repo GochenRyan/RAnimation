@@ -21,6 +21,43 @@ namespace RAnimation
         glm::quat rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
         glm::vec3 halfExtents = glm::vec3(0.5f);
     };
+
+    // A static triangle mesh built into Jolt's BVH (MeshShape) on the STATIC object layer.
+    struct StaticMeshDesc
+    {
+        std::vector<glm::vec3> vertices;
+        std::vector<uint32_t> indices; // triplets (i0, i1, i2), CCW front face
+    };
+
+    // Runtime terrain traversal rules shared by Jolt wall-push filtering, ground raycast, and triangle debug draw.
+    struct TerrainCollisionParams
+    {
+        float maxSlopeAngleDeg = 45.0f; // normal.y >= cos(maxSlopeAngleDeg) -> ground (blue); else -> wall (red)
+        float maxStepHeight = 0.35f;    // vertical step height (metres) the character can climb without wall pushback
+    };
+
+    // One terrain triangle touched by a character shape contact or hit by a ground raycast.
+    struct TerrainTriangleHit
+    {
+        glm::vec3 v0 = glm::vec3(0.0f);
+        glm::vec3 v1 = glm::vec3(0.0f);
+        glm::vec3 v2 = glm::vec3(0.0f);
+        glm::vec3 normal = glm::vec3(0.0f, 1.0f, 0.0f);
+        bool isGround = true;
+    };
+
+    // Detailed result of a top-down raycast against static terrain geometry.
+    struct TerrainRayHit
+    {
+        bool hit = false;
+        float fraction = 1.0f;
+        glm::vec3 point = glm::vec3(0.0f);
+        glm::vec3 normal = glm::vec3(0.0f, 1.0f, 0.0f);
+        bool hasTriangle = false;
+        glm::vec3 v0 = glm::vec3(0.0f);
+        glm::vec3 v1 = glm::vec3(0.0f);
+        glm::vec3 v2 = glm::vec3(0.0f);
+    };
     // How PhysicsSystem::Update is scheduled. Two job systems stay resident; Auto picks the thread pool only
     // once the body count reaches joltThreshold (measured with --collision-bench, see CLAUDE.md).
     struct CollisionThreadingPolicy
@@ -94,12 +131,25 @@ namespace RAnimation
 
         // Static level boxes (replaces the previous set). Their contact owners are kStaticOwnerBit | index.
         bool SetStaticBoxes(std::span<const StaticBoxDesc> boxes, std::string& outError);
+        // Static level boxes + static triangle meshes (Jolt MeshShape BVH). Replaces all previous static bodies.
+        bool SetStaticScene(std::span<const StaticBoxDesc> boxes, std::span<const StaticMeshDesc> meshes, std::string& outError);
         uint32_t StaticCount() const;
+        uint32_t StaticMeshCount() const;
+        uint32_t StaticTriangleCount() const;
+        double LastStaticBuildMs() const;
         // Contact records since the last call (Added / Persisted / Removed, all layers), in callback order per
         // thread. Call after Step on the main thread.
         std::vector<RawContactEvent> TakeContactEvents();
         // First static body hit by the segment (STATIC layer only), as a fraction of from -> to.
         bool RayCastStatic(const glm::vec3& from, const glm::vec3& to, float* outFraction = nullptr) const;
+        // Detailed front-face raycast against static geometry (for top-down ground snapping & triangle debug draw).
+        bool RayCastTerrain(const glm::vec3& from, const glm::vec3& to, TerrainRayHit& outHit) const;
+
+        void SetTerrainParams(const TerrainCollisionParams& params);
+        const TerrainCollisionParams& TerrainParams() const;
+
+        // Terrain triangles contacted during the last Step().
+        std::span<const TerrainTriangleHit> ContactTerrainTriangles() const;
         bool HasBody(uint32_t slot) const;
         uint32_t BodyCount() const;
         uint32_t ShapeCount(uint32_t slot) const;

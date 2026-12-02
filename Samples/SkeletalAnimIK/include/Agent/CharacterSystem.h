@@ -82,6 +82,8 @@ namespace RAnimation
         void SetBrainFactory(BrainFactory factory) { mBrainFactory = std::move(factory); }
         // Wake hook for blackboards outside the agents (global / tree shared, owned by the behaviour system).
         BlackboardStore* globalBlackboard = nullptr;
+        // Optional top-down terrain query (set per frame by Application when terrain MeshShapes are active).
+        TerrainQuery terrainQuery;
 
         // Creates the controller (needs a character profile for the model) and installs brain.
         Agent* AddAgent(const std::shared_ptr<ModelInstance>& instance, std::unique_ptr<IDecisionMaker> brain, std::string& outError);
