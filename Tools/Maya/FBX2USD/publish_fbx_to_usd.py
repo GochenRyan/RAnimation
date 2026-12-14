@@ -9,8 +9,12 @@ import re
 import shutil
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-import maya.cmds as cmds
-import maya.mel as mel
+try:
+    import maya.cmds as cmds
+    import maya.mel as mel
+except ImportError:
+    cmds = None
+    mel = None
 
 
 # Canonical output space contract: every published layer is Y-up, right-handed, METRES
@@ -135,8 +139,352 @@ def canonicalize_usd_layer(usd_path: str) -> None:
 
     UsdGeom.SetStageMetersPerUnit(stage, 1.0)
     UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+
+    # Absorb FBX cm-to-m container/mesh uniform bind scales (e.g. Armature/Mesh xformOp:scale=100
+    # cancelling 0.01x local points / restTransforms / SkelAnimation.translations) so every published
+    # layer has unit static scale (1,1,1), unit bindTransforms/geomBindTransform 3x3, and metre-space
+    # points/translations. Animated SkelAnimation.scales are preserved untouched.
+    baked = bake_uniform_bind_scales(stage)
+
     stage.GetRootLayer().Save()
-    print("Canonicalized {} (linear scale applied: {})".format(usd_path, scale))
+    print("Canonicalized {} (linear scale applied: {}, baked static scales: {})".format(
+        usd_path, scale, baked))
+
+
+def _matrix_row_scales(matrix) -> Tuple[float, float, float]:
+    """Return the Euclidean lengths of the 3 linear rows of a 4x4 matrix."""
+    from pxr import Gf
+
+    m = Gf.Matrix4d(matrix)
+    return (
+        Gf.Vec3d(m[0][0], m[0][1], m[0][2]).GetLength(),
+        Gf.Vec3d(m[1][0], m[1][1], m[1][2]).GetLength(),
+        Gf.Vec3d(m[2][0], m[2][1], m[2][2]).GetLength(),
+    )
+
+
+def _extract_uniform_scale(sx: float, sy: float, sz: float, label: str, tol: float = 1e-3) -> float:
+    """Validate that (sx, sy, sz) is strictly positive and uniform, returning its mean scalar."""
+    if sx <= 0.0 or sy <= 0.0 or sz <= 0.0:
+        raise RuntimeError(
+            "{}: non-positive static scale ({}, {}, {}) cannot be uniformly baked".format(
+                label, sx, sy, sz))
+    s_min = min(sx, sy, sz)
+    s_max = max(sx, sy, sz)
+    if s_max / s_min > 1.0 + tol:
+        raise RuntimeError(
+            "{}: non-uniform static scale ({}, {}, {}) cannot be uniformly baked".format(
+                label, sx, sy, sz))
+    return (sx + sy + sz) / 3.0
+
+
+def _divide_matrix_linear_part(matrix, s: float):
+    """Return a copy of matrix with its 3x3 linear rows divided by s and translation row unchanged."""
+    from pxr import Gf
+
+    m = Gf.Matrix4d(matrix)
+    inv_s = 1.0 / float(s)
+    for r in range(3):
+        row = m.GetRow(r)
+        m.SetRow(r, Gf.Vec4d(row[0] * inv_s, row[1] * inv_s, row[2] * inv_s, row[3]))
+    return m
+
+
+def _scale_matrix_translation_only(matrix, s: float):
+    """Return a copy of matrix with its translation row scaled by s and 3x3 linear part unchanged."""
+    from pxr import Gf
+
+    m = Gf.Matrix4d(matrix)
+    m.SetTranslateOnly(m.ExtractTranslation() * float(s))
+    return m
+
+
+def _scale_vec_attr_value(attr, factor: float) -> None:
+    """Scale a vec3 or vec3-array attribute (all time samples and authored default value)."""
+    from pxr import Usd, Vt
+
+    f = float(factor)
+
+    def scaled(value):
+        if value is None:
+            return None
+        if isinstance(value, (Vt.Vec3fArray, Vt.Vec3dArray, Vt.Vec3hArray)):
+            return type(value)([v * f for v in value])
+        return value * f
+
+    times = attr.GetTimeSamples()
+    for t in times:
+        attr.Set(scaled(attr.Get(t)), t)
+    default_val = attr.Get(Usd.TimeCode.Default())
+    if attr.HasAuthoredValueOpinion() and default_val is not None:
+        attr.Set(scaled(default_val), Usd.TimeCode.Default())
+
+
+def _push_down_static_xform_scales(prim, incoming_scale: float, prim_scales: Dict[str, float]) -> int:
+    """Recursively absorb static uniform xformOp:scale (and uniform TypeTransform scale) down the tree.
+
+    Returns the number of scale ops removed/normalized.
+    """
+    from pxr import Gf, Usd, UsdGeom
+
+    cur_scale = float(incoming_scale)
+    removed_count = 0
+
+    if prim.IsValid() and not prim.IsPseudoRoot() and prim.IsA(UsdGeom.Xformable):
+        xf = UsdGeom.Xformable(prim)
+        ops = xf.GetOrderedXformOps()
+        new_order: List[str] = []
+        removed_attrs: List[str] = []
+        scaled_attr_names: set = set()
+        seen_scale_op = False
+
+        for op in ops:
+            op_type = op.GetOpType()
+            op_name = op.GetOpName()
+            attr = op.GetAttr()
+
+            if op_type == UsdGeom.XformOp.TypeScale:
+                times = attr.GetTimeSamples()
+                if times:
+                    first_val = attr.Get(times[0])
+                    for t in times[1:]:
+                        tv = attr.Get(t)
+                        if any(abs(float(tv[i]) - float(first_val[i])) > 1e-5 for i in range(3)):
+                            raise RuntimeError(
+                                "{}: time-varying xformOp:scale cannot be baked as a static bind scale".format(
+                                    attr.GetPath()))
+                    val = first_val
+                else:
+                    val = attr.Get(Usd.TimeCode.Default())
+                if val is not None:
+                    s_local = _extract_uniform_scale(
+                        float(val[0]), float(val[1]), float(val[2]), str(attr.GetPath()))
+                    if abs(s_local - 1.0) > 1e-5:
+                        cur_scale *= s_local
+                        seen_scale_op = True
+                    removed_count += 1
+                removed_attrs.append(op_name)
+                continue
+
+            if op_type == UsdGeom.XformOp.TypeTranslate:
+                if op.IsInverseOp() and seen_scale_op:
+                    raise RuntimeError(
+                        "{}: inverted translate op appears inside xformOp:scale".format(
+                            attr.GetPath()))
+                if abs(cur_scale - 1.0) > 1e-5 and attr.GetName() not in scaled_attr_names:
+                    _scale_vec_attr_value(attr, cur_scale)
+                    scaled_attr_names.add(attr.GetName())
+                new_order.append(op_name)
+                continue
+
+            if op_type == UsdGeom.XformOp.TypeTransform:
+                if attr.GetTimeSamples():
+                    if abs(cur_scale - 1.0) > 1e-5:
+                        raise RuntimeError(
+                            "{}: time-sampled xformOp:transform under non-unit scale".format(
+                                attr.GetPath()))
+                    new_order.append(op_name)
+                    continue
+                m = attr.Get(Usd.TimeCode.Default())
+                if m is not None:
+                    r0, r1, r2 = _matrix_row_scales(m)
+                    s_local = _extract_uniform_scale(r0, r1, r2, str(attr.GetPath()))
+                    if abs(cur_scale - 1.0) > 1e-5 or abs(s_local - 1.0) > 1e-5:
+                        m2 = _scale_matrix_translation_only(m, cur_scale)
+                        if abs(s_local - 1.0) > 1e-5:
+                            m2 = _divide_matrix_linear_part(m2, s_local)
+                            cur_scale *= s_local
+                            seen_scale_op = True
+                            removed_count += 1
+                        attr.Set(m2, Usd.TimeCode.Default())
+                new_order.append(op_name)
+                continue
+
+            # Rotations / orient commute with uniform positive scale.
+            new_order.append(op_name)
+
+        if removed_attrs:
+            order_attr = xf.GetXformOpOrderAttr()
+            if new_order:
+                order_attr.Set(new_order)
+            else:
+                order_attr.Clear()
+            for attr_name in removed_attrs:
+                if prim.HasProperty(attr_name):
+                    prim.RemoveProperty(attr_name)
+
+    if not prim.IsPseudoRoot():
+        prim_scales[str(prim.GetPath())] = cur_scale
+
+    for child in prim.GetChildren():
+        removed_count += _push_down_static_xform_scales(child, cur_scale, prim_scales)
+
+    return removed_count
+
+
+def bake_uniform_bind_scales(stage) -> int:
+    """Absorb static uniform ancestor/prim bind scales into Skeleton, SkelAnimation, and Mesh data.
+
+    In row-vector USD skinning:
+      - Removing uniform scale s from Skeleton container multiplies restTransforms translations and
+        SkelAnimation.translations by s, and divides Skeleton.bindTransforms 3x3 by s (leaving its
+        translation row and SkelAnimation.scales untouched).
+      - Removing uniform scale s from Mesh multiplies points and extent by s, and divides
+        primvars:skel:geomBindTransform 3x3 by s (leaving its translation row untouched).
+    Both operations preserve world-space joint poses and skinned vertex positions identically.
+    """
+    from pxr import Usd, UsdGeom, UsdSkel, Vt
+
+    prim_scales: Dict[str, float] = {}
+    removed_count = _push_down_static_xform_scales(stage.GetPseudoRoot(), 1.0, prim_scales)
+
+    for prim in stage.Traverse():
+        path_str = str(prim.GetPath())
+        s = prim_scales.get(path_str, 1.0)
+        if abs(s - 1.0) <= 1e-5:
+            continue
+
+        if prim.IsA(UsdSkel.Skeleton):
+            skel = UsdSkel.Skeleton(prim)
+            bt_attr = skel.GetBindTransformsAttr()
+            bt = bt_attr.Get() if bt_attr else None
+            if bt:
+                r0, r1, r2 = _matrix_row_scales(bt[0])
+                s_bind = _extract_uniform_scale(r0, r1, r2, "{}.bindTransforms[0]".format(path_str))
+                if abs(s_bind - s) / max(s, 1.0) > 1e-2:
+                    raise RuntimeError(
+                        "{}: bindTransforms linear scale ({}) disagrees with ancestor xformOp:scale ({})".format(
+                            path_str, s_bind, s))
+                bt_attr.Set(Vt.Matrix4dArray([_divide_matrix_linear_part(m, s) for m in bt]))
+
+            rt_attr = skel.GetRestTransformsAttr()
+            rt = rt_attr.Get() if rt_attr else None
+            if rt:
+                rt_attr.Set(Vt.Matrix4dArray([_scale_matrix_translation_only(m, s) for m in rt]))
+
+        elif prim.IsA(UsdSkel.Animation):
+            anim = UsdSkel.Animation(prim)
+            tr_attr = anim.GetTranslationsAttr()
+            if tr_attr and (tr_attr.GetTimeSamples() or (tr_attr.HasAuthoredValueOpinion() and tr_attr.Get() is not None)):
+                _scale_vec_attr_value(tr_attr, s)
+
+        elif prim.IsA(UsdGeom.Mesh):
+            mesh = UsdGeom.Mesh(prim)
+            pts_attr = mesh.GetPointsAttr()
+            if pts_attr and (pts_attr.GetTimeSamples() or pts_attr.Get() is not None):
+                _scale_vec_attr_value(pts_attr, s)
+            ext_attr = mesh.GetExtentAttr()
+            if ext_attr and (ext_attr.GetTimeSamples() or ext_attr.Get() is not None):
+                _scale_vec_attr_value(ext_attr, s)
+
+            gbt_attr = UsdSkel.BindingAPI(prim).GetGeomBindTransformAttr()
+            if gbt_attr and gbt_attr.HasAuthoredValueOpinion():
+                gbt = gbt_attr.Get(Usd.TimeCode.Default())
+                if gbt is not None:
+                    r0, r1, r2 = _matrix_row_scales(gbt)
+                    s_gbt = _extract_uniform_scale(r0, r1, r2, "{}.geomBindTransform".format(path_str))
+                    if abs(s_gbt - s) / max(s, 1.0) > 1e-2:
+                        raise RuntimeError(
+                            "{}: geomBindTransform linear scale ({}) disagrees with mesh scale ({})".format(
+                                path_str, s_gbt, s))
+                    gbt_attr.Set(_divide_matrix_linear_part(gbt, s), Usd.TimeCode.Default())
+
+    return removed_count
+
+
+def normalize_existing_asset_dir(asset_dir: str) -> None:
+    """Normalize static uniform bind scales in an already-published split USD asset directory.
+
+    Updates model/{skeleton,geometry,skinning}.usda and every anim/*.anim.usda in place so no Maya
+    FBX re-import is required. Idempotent on already-normalized assets.
+    """
+    from pxr import Usd, UsdGeom, UsdSkel
+
+    asset_dir = os.path.abspath(asset_dir)
+    asset_usds = [
+        os.path.join(asset_dir, f) for f in sorted(os.listdir(asset_dir))
+        if f.endswith(".asset.usda")
+    ]
+    if len(asset_usds) != 1:
+        raise RuntimeError("Expected exactly one *.asset.usda in {}, found {}".format(asset_dir, asset_usds))
+    asset_usd = asset_usds[0]
+
+    model_dir = os.path.join(asset_dir, "model")
+    anim_dir = os.path.join(asset_dir, "anim")
+    model_layers = {
+        "model": os.path.join(model_dir, "model.usda"),
+        "skeleton": os.path.join(model_dir, "skeleton.usda"),
+        "geometry": os.path.join(model_dir, "geometry.usda"),
+        "skinning": os.path.join(model_dir, "skinning.usda"),
+        "material": os.path.join(model_dir, "material.usda"),
+    }
+
+    # 1. Measure composed uniform scales on every Mesh before editing individual split sublayers,
+    #    because skinning.usda (over-only) holds geomBindTransform while geometry.usda holds Mesh scale.
+    composed = _open_stage(asset_usd)
+    xform_cache = UsdGeom.XformCache(Usd.TimeCode.Default())
+    mesh_scales: Dict[str, float] = {}
+    for prim in composed.Traverse():
+        if prim.IsA(UsdGeom.Mesh):
+            m = xform_cache.GetLocalToWorldTransform(prim)
+            r0, r1, r2 = _matrix_row_scales(m)
+            s = _extract_uniform_scale(r0, r1, r2, str(prim.GetPath()))
+            if abs(s - 1.0) > 1e-5:
+                mesh_scales[str(prim.GetPath())] = s
+    del composed
+
+    # 2. Normalize model/skeleton.usda and model/geometry.usda (each owns its own Xform/Skeleton/Mesh).
+    for layer_key in ("skeleton", "geometry"):
+        layer_path = model_layers[layer_key]
+        st = _open_stage(layer_path)
+        n = bake_uniform_bind_scales(st)
+        st.GetRootLayer().Save()
+        print("Normalized {} (baked {} scale op(s))".format(layer_path, n))
+
+    # 3. Normalize geomBindTransform in model/skinning.usda (over-only layer).
+    if mesh_scales:
+        skin_stage = _open_stage(model_layers["skinning"])
+        updated_gbt = 0
+        for prim in skin_stage.TraverseAll():
+            if prim.IsPseudoRoot():
+                continue
+            path_str = str(prim.GetPath())
+            if path_str not in mesh_scales:
+                continue
+            s = mesh_scales[path_str]
+            attr = prim.GetAttribute("primvars:skel:geomBindTransform")
+            if attr and attr.HasAuthoredValueOpinion():
+                gbt = attr.Get(Usd.TimeCode.Default())
+                if gbt is not None:
+                    r0, r1, r2 = _matrix_row_scales(gbt)
+                    s_gbt = _extract_uniform_scale(r0, r1, r2, "{}.geomBindTransform".format(path_str))
+                    if abs(s_gbt - s) / max(s, 1.0) > 1e-2:
+                        raise RuntimeError(
+                            "{}: geomBindTransform linear scale ({}) disagrees with composed mesh scale ({})".format(
+                                path_str, s_gbt, s))
+                    attr.Set(_divide_matrix_linear_part(gbt, s), Usd.TimeCode.Default())
+                    updated_gbt += 1
+        skin_stage.GetRootLayer().Save()
+        print("Normalized {} (updated {} geomBindTransform(s))".format(
+            model_layers["skinning"], updated_gbt))
+
+    # 4. Normalize every anim/*.anim.usda clip and validate.
+    anim_files = []
+    if os.path.isdir(anim_dir):
+        anim_files = [
+            os.path.join(anim_dir, f) for f in sorted(os.listdir(anim_dir))
+            if f.endswith(".anim.usda")
+        ]
+    for anim_path in anim_files:
+        st = _open_stage(anim_path)
+        bake_uniform_bind_scales(st)
+        st.GetRootLayer().Save()
+        _validate_canonical_anim(anim_path)
+    print("Normalized & validated {} animation clip(s) under {}".format(len(anim_files), anim_dir))
+
+    # 5. Validate composed asset & split layers.
+    validate_model_layers(model_layers)
+    validate_asset_usd(asset_usd)
 
 
 def _mel_path(path: str) -> str:
@@ -1368,6 +1716,14 @@ def validate_asset_usd(asset_usd: str) -> None:
                 meters_per_unit, up_axis, asset_usd))
 
     for prim in stage.Traverse():
+        if prim.IsA(UsdGeom.Xformable):
+            for op in UsdGeom.Xformable(prim).GetOrderedXformOps():
+                if op.GetOpType() == UsdGeom.XformOp.TypeScale:
+                    v = op.Get()
+                    if v is not None and any(abs(float(c) - 1.0) > 1e-3 for c in v):
+                        raise RuntimeError(
+                            "Prim {} authors non-unit xformOp:scale={} (canonical assets must bake static scales): {}".format(
+                                prim.GetPath(), v, asset_usd))
         if prim.IsA(UsdSkel.Skeleton):
             bind_transforms = UsdSkel.Skeleton(prim).GetBindTransformsAttr().Get()
             if bind_transforms:
@@ -1376,14 +1732,27 @@ def validate_asset_usd(asset_usd: str) -> None:
                     raise RuntimeError(
                         "Skeleton {} root-joint bind translation |{}| >= 10 - data looks centimetre-scale, "
                         "not metres: {}".format(prim.GetPath(), root_translation, asset_usd))
+                for j_idx, m in enumerate(bind_transforms):
+                    r0, r1, r2 = _matrix_row_scales(m)
+                    if any(abs(r - 1.0) > 1e-3 for r in (r0, r1, r2)):
+                        raise RuntimeError(
+                            "Skeleton {} bindTransforms[{}] has non-unit linear scale ({:.4f}, {:.4f}, {:.4f}): {}".format(
+                                prim.GetPath(), j_idx, r0, r1, r2, asset_usd))
         if prim.IsA(UsdGeom.Mesh):
             orientation = UsdGeom.Mesh(prim).GetOrientationAttr().Get()
             if orientation is not None and str(orientation) == "leftHanded":
                 raise RuntimeError(
                     "Mesh {} authors orientation=leftHanded (canonical is rightHanded): {}".format(
                         prim.GetPath(), asset_usd))
+            gbt = UsdSkel.BindingAPI(prim).GetGeomBindTransformAttr().Get()
+            if gbt is not None:
+                r0, r1, r2 = _matrix_row_scales(gbt)
+                if any(abs(r - 1.0) > 1e-3 for r in (r0, r1, r2)):
+                    raise RuntimeError(
+                        "Mesh {} geomBindTransform has non-unit linear scale ({:.4f}, {:.4f}, {:.4f}): {}".format(
+                            prim.GetPath(), r0, r1, r2, asset_usd))
 
-    print("Canonical-space validation passed: metersPerUnit=1.0 upAxis=Y winding=rightHanded")
+    print("Canonical-space validation passed: metersPerUnit=1.0 upAxis=Y winding=rightHanded scale=1.0")
 
 
 def _export_model_layers(
@@ -1441,6 +1810,22 @@ def _validate_canonical_anim(anim_usd: str) -> None:
                 meters_per_unit, up_axis, anim_usd))
 
     for prim in stage.Traverse():
+        if prim.IsA(UsdGeom.Xformable):
+            for op in UsdGeom.Xformable(prim).GetOrderedXformOps():
+                if op.GetOpType() == UsdGeom.XformOp.TypeScale:
+                    v = op.Get()
+                    if v is not None and any(abs(float(c) - 1.0) > 1e-3 for c in v):
+                        raise RuntimeError(
+                            "Anim prim {} authors non-unit xformOp:scale={}: {}".format(
+                                prim.GetPath(), v, anim_usd))
+        if prim.IsA(UsdSkel.Skeleton):
+            bt = UsdSkel.Skeleton(prim).GetBindTransformsAttr().Get()
+            if bt:
+                r0, r1, r2 = _matrix_row_scales(bt[0])
+                if any(abs(r - 1.0) > 1e-3 for r in (r0, r1, r2)):
+                    raise RuntimeError(
+                        "Anim Skeleton {} bindTransforms[0] has non-unit linear scale ({:.4f}, {:.4f}, {:.4f}): {}".format(
+                            prim.GetPath(), r0, r1, r2, anim_usd))
         if not prim.IsA(UsdSkel.Animation):
             continue
         translations_attr = UsdSkel.Animation(prim).GetTranslationsAttr()
@@ -1766,8 +2151,10 @@ def main() -> None:
     """Command line entry."""
     parser = argparse.ArgumentParser()
 
-    parser.add_argument("--fbx", required=True)
-    parser.add_argument("--out", required=True)
+    parser.add_argument("--normalize-existing", default=None,
+                        help="normalize static bind scales in an already-published split USD asset directory (no Maya required)")
+    parser.add_argument("--fbx", default=None)
+    parser.add_argument("--out", default=None)
     parser.add_argument("--asset", default=None)
     parser.add_argument("--root-joint", default=None)
     parser.add_argument("--mesh-root", default=None)
@@ -1781,6 +2168,13 @@ def main() -> None:
     parser.add_argument("--take-filter", default=None, help="regex; only matching take names are exported")
 
     args = parser.parse_args()
+
+    if args.normalize_existing:
+        normalize_existing_asset_dir(args.normalize_existing)
+        return
+
+    if not args.fbx or not args.out:
+        parser.error("--fbx and --out are required unless --normalize-existing is specified")
 
     publish_fbx_to_usd(
         fbx_path=args.fbx,

@@ -18,13 +18,10 @@ def SkelRoot "Animated_Woman_AssetRoot" (
         float3 xformOp:rotateXYZ.timeSamples = {
             0: (-90.00001, 0, 0),
         }
-        float3 xformOp:scale.timeSamples = {
-            0: (1, 1, 1),
-        }
         double3 xformOp:translate.timeSamples = {
             0: (0, 0, 0),
         }
-        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
 
         def Xform "ArmatureShape"
         {
