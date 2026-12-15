@@ -48,7 +48,8 @@ VSOutput main(VSInput input, NRI_DECLARE_DRAW_PARAMETERS)
     output.color = input.color;
     output.normal = mul((float3x3) modelMat, input.normal);
     output.texCoord = input.texCoord;
-    output.pickID = NRI_INSTANCE_ID + uint(g_PushConstants.pickIDBase) + 1;
+    // Static meshes / terrain are never pickable (only animated characters emit non-zero pick IDs).
+    output.pickID = 0u;
 
     return output;
 }

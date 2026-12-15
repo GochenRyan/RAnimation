@@ -20,6 +20,15 @@ namespace RAnimation
 {
     struct UsdLoadedModel;
 
+    struct ModelLocalBounds
+    {
+        glm::vec3 aabbMin = glm::vec3(-0.5f, 0.0f, -0.5f);
+        glm::vec3 aabbMax = glm::vec3(0.5f, 1.8f, 0.5f);
+        glm::vec3 sphereCenter = glm::vec3(0.0f, 0.9f, 0.0f);
+        float sphereRadius = 1.1f; // conservative bounding sphere in canonical Y-up metres (padded for animation reach)
+        bool valid = false;
+    };
+
     class Model
     {
     public:
@@ -64,6 +73,9 @@ namespace RAnimation
         // to clips this way so they survive re-exports and apply to other models with the same clip set.
         int32_t FindClipIndex(std::string_view name) const { return FindClipIndexIn(mAnimClips, name); }
         static int32_t FindClipIndexIn(const std::vector<std::shared_ptr<AnimClip>>& clips, std::string_view name);
+
+        // Canonical Y-up local bounds computed once at load from bind-pose skinned vertices (or baked static mesh).
+        const ModelLocalBounds& GetLocalBounds() const { return mLocalBounds; }
 
         // Baked TRS texture, CPU side (header + clip table + texels). The GPU objects are created by the
         // renderer (Phase 3). Not ready => the GPU evaluation tiers fall back to the CPU tier for this model.
@@ -116,6 +128,9 @@ namespace RAnimation
         std::string mTrsTexStatus = "not loaded";
         TrsTextureGpu mTrsTexGpu{};
         void loadTrsTextureCpu(const UsdLoadedModel& loaded, const std::string& assetPath);
+        void computeLocalBounds();
+
+        ModelLocalBounds mLocalBounds{};
 
         std::string mModelFilenamePath;
         std::string mModelFilename;

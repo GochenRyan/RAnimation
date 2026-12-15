@@ -660,21 +660,25 @@ namespace RAnimation
                 bool visible = false;
                 if (inFov)
                 {
-                    // eye: the head joint when the model has one, else a fixed height
+                    // eye: the head joint for CPU-authoritative (A-tier) characters; GPU-authoritative (B/C)
+                    // NPCs use fixed eyeHeight so perception never triggers an illegal GetCpuPose() re-evaluation.
                     glm::vec3 eye = motion.position + glm::vec3(0.0f, perceptionSettings.eyeHeight, 0.0f);
-                    const std::shared_ptr<Model> model = agent.instance->GetModel();
-                    int32_t head = model->FindNodeIndex("head");
-                    if (head < 0)
+                    if (agent.instance->IsCpuAuthoritative())
                     {
-                        head = model->FindNodeIndex("Head");
-                    }
-                    if (head >= 0)
-                    {
-                        std::vector<glm::mat4> globals;
-                        model->ComputeNodeGlobals(agent.instance->GetCpuPose(), agent.instance->GetLocalTransformMatrix(), globals);
-                        if (static_cast<size_t>(head) < globals.size())
+                        const std::shared_ptr<Model> model = agent.instance->GetModel();
+                        int32_t head = model->FindNodeIndex("head");
+                        if (head < 0)
                         {
-                            eye = glm::vec3(globals[static_cast<size_t>(head)][3]);
+                            head = model->FindNodeIndex("Head");
+                        }
+                        if (head >= 0)
+                        {
+                            std::vector<glm::mat4> globals;
+                            model->ComputeNodeGlobals(agent.instance->GetCpuPose(), agent.instance->GetLocalTransformMatrix(), globals);
+                            if (static_cast<size_t>(head) < globals.size())
+                            {
+                                eye = glm::vec3(globals[static_cast<size_t>(head)][3]);
+                            }
                         }
                     }
                     const glm::vec3 chest = playerPos + glm::vec3(0.0f, perceptionSettings.chestHeight, 0.0f);

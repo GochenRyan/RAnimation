@@ -60,20 +60,34 @@ bool Application::ApplySmokeTestOptions(const SmokeTestOptions& options)
     if (!options.evalMode.empty())
     {
         const std::string m = options.evalMode;
-        if (m == "cpu")
-            scene.miEvalMode = EvalMode::Cpu;
-        else if (m == "a")
+        if (m == "auto")
+        {
+            scene.miTierSettings.mode = TierScheduleMode::Auto;
+            fmt::print("smoke: tier mode = {}\n", TierScheduleModeName(scene.miTierSettings.mode));
+        }
+        else if (m == "cpu" || m == "a")
+        {
+            scene.miTierSettings.mode = TierScheduleMode::ForceA;
             scene.miEvalMode = EvalMode::PerCharacter;
+            fmt::print("smoke: tier mode = {}\n", TierScheduleModeName(scene.miTierSettings.mode));
+        }
         else if (m == "b")
+        {
+            scene.miTierSettings.mode = TierScheduleMode::ForceB;
             scene.miEvalMode = EvalMode::PerNpc;
+            fmt::print("smoke: tier mode = {}\n", TierScheduleModeName(scene.miTierSettings.mode));
+        }
         else if (m == "c")
+        {
+            scene.miTierSettings.mode = TierScheduleMode::ForceC;
             scene.miEvalMode = EvalMode::Tracks;
+            fmt::print("smoke: tier mode = {}\n", TierScheduleModeName(scene.miTierSettings.mode));
+        }
         else
         {
-            fmt::print(stderr, fg(fmt::color::red), "smoke: unknown eval mode '{}' (cpu|a|b|c)\n", m);
+            fmt::print(stderr, fg(fmt::color::red), "smoke: unknown eval mode '{}' (auto|cpu|a|b|c)\n", m);
             return false;
         }
-        fmt::print("smoke: eval mode = {}\n", EvalModeName(scene.miEvalMode));
     }
 
     if (!options.graphPath.empty())
@@ -549,18 +563,27 @@ void Application::verifyControllerLog()
 void Application::runVerification()
 {
     ModelAndInstanceData& scene = mSceneEditor.ModelData();
-    if (scene.miModelInstances.empty())
+    std::vector<int> charIndices;
+    for (size_t i = 0; i < scene.miModelInstances.size(); ++i)
     {
-        fmt::print(stderr, fg(fmt::color::red), "verify: no instances\n");
+        if (scene.IsCharacterInstance(scene.miModelInstances[i].get()))
+        {
+            charIndices.push_back(static_cast<int>(i));
+        }
+    }
+    if (charIndices.empty())
+    {
+        fmt::print(stderr, fg(fmt::color::red), "verify: no character instances\n");
         mVerifyFailed = true;
         return;
     }
-    // Tolerances: 30 Hz resampling of 24 fps keys costs up to a few cm on fast clips (see TrsTextureBaker
-    // --check); the CPU tier must agree to half-float precision only.
-    const float positionTolerance = scene.miEvalMode == EvalMode::Cpu ? 0.005f : 0.06f;
-    const int indices[] = {0, static_cast<int>(scene.miModelInstances.size()) / 2, static_cast<int>(scene.miModelInstances.size()) - 1};
-    for (int index : indices)
+    const int picks[] = {charIndices.front(), charIndices[charIndices.size() / 2], charIndices.back()};
+    for (int index : picks)
     {
+        const std::shared_ptr<ModelInstance>& inst = scene.miModelInstances[static_cast<size_t>(index)];
+        // Tolerances: 30 Hz resampling of 24 fps keys costs up to a few cm on fast clips; CPU-auth A-tier
+        // must agree to half-float precision only.
+        const float positionTolerance = inst->IsCpuAuthoritative() ? 0.005f : 0.06f;
         Renderer::BoneVerifyResult result;
         if (!mRenderer->VerifyBoneMatrices(scene, index, result))
         {
@@ -568,14 +591,12 @@ void Application::runVerification()
             mVerifyFailed = true;
             continue;
         }
-        // Kernel correctness is judged against the CPU mirror of the exact GPU blend (tight tolerance);
-        // the keyframe comparison is reported as the resampling cost of the chosen bake rate.
         constexpr float mirrorTolerance = 0.005f;
         const bool pass = result.hasMirror ? result.mirrorPositionError <= mirrorTolerance
                                            : result.maxPositionError <= positionTolerance;
         fmt::print(pass ? fmt::text_style{} : fg(fmt::color::red),
                    "verify[{}]: {} | vs GPU mirror {:.4f} m (tol {:.3f}{}) | vs CPU keyframes {:.4f} m (resampling cost) | max element {:.4f} -> {}\n",
-                   EvalModeName(scene.miEvalMode),
+                   EvalModeName(inst->GetEffectiveEvalMode()),
                    result.info,
                    result.mirrorPositionError,
                    mirrorTolerance,
@@ -593,11 +614,18 @@ void Application::printFrameStats(const char* tag) const
     const HybridEvalStats& hs = rd.rdHybridStats;
     const ModelAndInstanceData& scene = const_cast<SceneEditor&>(mSceneEditor).ModelData();
     const ModelAndInstanceData::AnimStats& as = scene.miAnimStats;
-    fmt::print("smoke[{}] frame {} | mode {} | dispatches {} | groups {} | works {} | terms {} | slots {} | upload {} KB | "
+    const TierSchedulerStats& ts = scene.miTierStats;
+    fmt::print("smoke[{}] frame {} | mode {} (A={}, B={}, C={}, tracks {}/{}, illegalCpuPose={}) | dispatches {} | groups {} | works {} | terms {} | slots {} | upload {} KB | "
                "cpu {:.3f} ms (ticked {}, tracked {}, failed {}) | crowd {} | frame {:.2f} ms\n",
                tag,
                mFramesRendered,
-               EvalModeName(scene.miEvalMode),
+               TierScheduleModeName(scene.miTierSettings.mode),
+               ts.tierACount,
+               ts.tierBCount,
+               ts.tierCCount,
+               ts.activeTracks,
+               ts.totalPossibleTracks,
+               ts.illegalCpuPoseCalls,
                hs.dispatches,
                hs.threadGroups,
                hs.works,

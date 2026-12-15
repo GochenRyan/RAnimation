@@ -94,6 +94,7 @@ namespace RAnimation
         std::vector<AnimatedDispatch> mAnimatedDispatches;
         std::vector<AnimatedGroup> mAnimatedGroups;
         uint32_t mTrsCursor = 0;
+        uint32_t mBoneMatrixCursor = 0;
 
         Timer mUploadTimer{};
     };

@@ -35,7 +35,6 @@ namespace RAnimation
         }
 
         constexpr glm::vec3 kWorldUp = glm::vec3(0.0f, 1.0f, 0.0f);
-        constexpr float kFirstPersonRollSpeed = 90.0f; // degrees/second for Q/E head roll
     } // namespace
 
     void CameraTarget::SetHeadTransform(const glm::mat4& world, float scale)
@@ -133,11 +132,16 @@ namespace RAnimation
 
     void FirstPersonCamera::Update(float deltaTime, const CameraInput& input, const CameraTarget& target, float aspect)
     {
+        (void)deltaTime;
         common.projMatrix = common.MakeProjection(aspect);
 
-        yawDeg = WrapDegrees(yawDeg + input.mouseDelta.x * mouseSensitivity);
-        pitchDeg = glm::clamp(pitchDeg - input.mouseDelta.y * mouseSensitivity, -89.0f, 89.0f);
-        rollDeg = WrapDegrees(rollDeg + input.roll * kFirstPersonRollSpeed * deltaTime);
+        // Require RMB drag (lookActive) just like Free / ThirdPerson so hovering UI never spins the view.
+        // Q/E roll is intentionally omitted so Q/E stays dedicated to character turning (decision 3A).
+        if (input.lookActive)
+        {
+            yawDeg = WrapDegrees(yawDeg + input.mouseDelta.x * mouseSensitivity);
+            pitchDeg = glm::clamp(pitchDeg - input.mouseDelta.y * mouseSensitivity, -89.0f, 89.0f);
+        }
 
         headStatus = target.headStatus;
         if (headStatus != HeadPoseStatus::Valid)

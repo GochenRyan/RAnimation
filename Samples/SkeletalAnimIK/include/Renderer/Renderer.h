@@ -31,8 +31,13 @@ namespace RAnimation
         bool Init(unsigned int width, unsigned int height);
         void SetSize(unsigned int width, unsigned int height);
 
-        // Updates the active camera's view/projection from this frame's ImGui input and the selected
-        // instance (follow target / head joint). Call after the ImGui frame is built and before Draw.
+        // Refreshes the active camera's viewMatrix BEFORE TierScheduler::Update so frame 0 and camera
+        // switch frames never read an identity or 1-frame-stale viewMatrix. Free camera steps here once;
+        // follow cameras compute a non-mutating preview from root position, then refine post-animation.
+        void PrepareCameraForScheduling(float deltaTime, const ModelAndInstanceData& modInstData);
+
+        // Updates the active camera's view/projection from this frame's ImGui input and the follow
+        // target (head joint / bounds). Call after AnimationSystem::Update and before Draw.
         void UpdateActiveCamera(float deltaTime, ModelAndInstanceData& modInstData);
 
         // Renders one frame of the given scene. The Renderer holds no scene/editor state of its own;
@@ -97,6 +102,8 @@ namespace RAnimation
         void updateTriangleCount(const ModelAndInstanceData& modInstData);
 
         void latencySleep(uint32_t frameIndex);
+
+        bool mFreeCameraUpdatedThisFrame = false;
 
         bool recordCommandBuffer();
 

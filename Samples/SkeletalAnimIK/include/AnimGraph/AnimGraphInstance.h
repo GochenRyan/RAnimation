@@ -41,6 +41,16 @@ namespace RAnimation
                      float seedGlobalTimeSec,
                      std::string& outError);
 
+        // Switches the evaluator in place when the baked graph topology is unchanged (A <-> B),
+        // preserving CrossfadeSelect, AnimSlot montages, BlendSpace inputs and cached node pointers.
+        bool SetEvalMode(EvalMode mode, std::string& outError);
+
+        // Extracts the dominant (highest-weight) clip index and playback time for B -> C handoff.
+        bool ExtractDominantClip(int& outClipIndex, float& outTimeSec) const;
+
+        // Seeds matching ClipPlayers from a tier-C track clock for smooth C -> B/A handoff.
+        void SeedFromTrack(int clipIndex, float timeSec);
+
         // One frame: advance time, run the CPU part, produce the Work record.
         void Tick(float deltaTime);
 

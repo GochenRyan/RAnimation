@@ -10,6 +10,7 @@
 #include <Model/Model.h>
 #include <AnimGraph/EvalMode.h>
 #include <AnimGraph/Pose.h>
+#include <AnimGraph/TierPolicy.h>
 
 namespace RAnimation
 {
@@ -67,15 +68,66 @@ namespace RAnimation
         const std::string& GetGraphError() const { return mGraphError; }
         void SetEffectiveEvalMode(EvalMode mode);
         EvalMode GetEffectiveEvalMode() const { return mEffectiveMode; }
+        bool IsCpuAuthoritative() const { return EvalModeIsCpuAuthoritative(mEffectiveMode); }
 
-        // Tier C: what the renderer actually draws for this instance (track clip + time).
+        // Per-instance runtime tier / collision / IK policy (deliberately outside InstanceSettings so
+        // undo/redo, clone, and USD export do not copy transient scheduling state).
+        void SetCollisionLevel(CollisionLevel level) { mCollisionLevel = level; }
+        CollisionLevel GetCollisionLevel() const { return mCollisionLevel; }
+        void SetIkLevel(IkLevel level) { mIkLevel = level; }
+        IkLevel GetIkLevel() const { return mIkLevel; }
+        void SetTierReason(TierReason reason) { mTierReason = reason; }
+        TierReason GetTierReason() const { return mTierReason; }
+
+        void SetTierOverride(TierOverride ov) { mTierOverride = ov; }
+        TierOverride GetTierOverride() const { return mTierOverride; }
+        void SetCollisionOverride(CollisionOverride ov) { mCollisionOverride = ov; }
+        CollisionOverride GetCollisionOverride() const { return mCollisionOverride; }
+
+        void SetSchedulerMetrics(float cameraDist, float screenRatio, bool inFrustum)
+        {
+            mLastCameraDistance = cameraDist;
+            mLastScreenRatio = screenRatio;
+            mLastInFrustum = inFrustum;
+        }
+        float GetLastCameraDistance() const { return mLastCameraDistance; }
+        float GetLastScreenRatio() const { return mLastScreenRatio; }
+        bool GetLastInFrustum() const { return mLastInFrustum; }
+
+        // Tier C: what the renderer actually draws for this instance (track clip + time), plus transient
+        // runtime B/A -> C handoff overrides (kept outside InstanceSettings so USD export is never polluted).
         void SetTrackPoseSource(int clipIndex, float timeSec);
         int GetTrackClip() const { return mTrackClip; }
+        float GetTrackTimeSec() const { return mTrackTimeSec; }
+        void SetRuntimeTrackHandoff(uint32_t clipNr, float phase)
+        {
+            mHasRuntimeTrackHandoff = true;
+            mRuntimeTrackClipNr = clipNr;
+            mRuntimeTrackPhase = phase;
+        }
+        void ClearRuntimeTrackHandoff() { mHasRuntimeTrackHandoff = false; }
+        uint32_t GetEffectiveTrackClip() const
+        {
+            return mHasRuntimeTrackHandoff ? mRuntimeTrackClipNr : mInstanceSettings.mAnimClipNr;
+        }
+        float GetEffectiveTrackPhase() const
+        {
+            return mHasRuntimeTrackHandoff ? mRuntimeTrackPhase : mInstanceSettings.mAnimPhase;
+        }
 
-        // CPU pose of what is being drawn, evaluated on demand (camera follow, focus, CPU tier).
+        // Authoritative CPU pose (populated once per frame by AnimationSystem for CPU-authoritative
+        // instances, reused zero-copy by CollisionSystem, camera, and HybridEvalComputePass).
+        // Calling EnsureCpuPose/GetCpuPose on a GPU-authoritative (B/C) instance increments the
+        // guardrail counter unless allowNonCpuAuth is true (reserved for offline --verify readback).
         void MarkCpuPoseDirty() { mCpuPoseDirty = true; }
-        const std::vector<Transform>& EnsureCpuPose();
-        Pose GetCpuPose();
+        std::vector<Transform>& MutableCpuPose() { return mCpuPose; }
+        void MarkCpuPoseClean() { mCpuPoseDirty = false; }
+        bool HasCleanCpuPose() const { return !mCpuPoseDirty && !mCpuPose.empty(); }
+        const std::vector<Transform>& EnsureCpuPose(bool allowNonCpuAuth = false);
+        Pose GetCpuPose(bool allowNonCpuAuth = false);
+
+        static uint64_t GetIllegalCpuPoseCalls();
+        static void ResetIllegalCpuPoseCalls();
 
     private:
         std::shared_ptr<Model> mModel = nullptr;
@@ -103,12 +155,23 @@ namespace RAnimation
         uint64_t mGraphRevision = 0;
         int mImplicitClip = -1;
         float mImplicitRate = 0.0f;
-        EvalMode mEffectiveMode = EvalMode::Cpu;
+        EvalMode mEffectiveMode = EvalMode::PerCharacter;
+        CollisionLevel mCollisionLevel = CollisionLevel::PerBone;
+        IkLevel mIkLevel = IkLevel::None;
+        TierReason mTierReason = TierReason::None;
+        TierOverride mTierOverride = TierOverride::Auto;
+        CollisionOverride mCollisionOverride = CollisionOverride::Auto;
+        float mLastCameraDistance = 0.0f;
+        float mLastScreenRatio = 0.0f;
+        bool mLastInFrustum = true;
 
         std::vector<Transform> mCpuPose;
         bool mCpuPoseDirty = true;
         bool mTrackPoseActive = false;
         int mTrackClip = 0;
         float mTrackTimeSec = 0.0f;
+        bool mHasRuntimeTrackHandoff = false;
+        uint32_t mRuntimeTrackClipNr = 0;
+        float mRuntimeTrackPhase = 0.0f;
     };
 } // namespace RAnimation

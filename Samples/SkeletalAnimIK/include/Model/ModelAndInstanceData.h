@@ -8,6 +8,7 @@
 #include <unordered_set>
 
 #include <AnimGraph/EvalMode.h>
+#include <AnimGraph/TierPolicy.h>
 #include <Model/LevelStatics.h>
 #include <Tools/DebugLines.h>
 
@@ -27,7 +28,10 @@ struct ModelAndInstanceData
 
     std::vector<std::shared_ptr<RAnimation::ModelInstance>> miModelInstances{};
     std::unordered_map<std::string, std::vector<std::shared_ptr<RAnimation::ModelInstance>>> miModelInstancesPerModel{};
-    int miSelectedInstance = 0;
+    // Selected character index in miModelInstances (-1 = none). Decoupled from camera follow.
+    int miSelectedInstance = -1;
+    // Camera follow target index in miModelInstances (-1 = not following; Free camera).
+    int miFollowInstance = -1;
 
     /* per-frame CPU animation statistics (AnimationSystem::Update) */
     struct AnimStats
@@ -42,11 +46,16 @@ struct ModelAndInstanceData
         float cpuMs = 0.0f;
     } miAnimStats{};
 
-    /* GPU animation evaluation settings (edited by the UI, read by AnimationSystem and the renderer) */
-    RAnimation::EvalMode miEvalMode = RAnimation::EvalMode::Cpu;
+    /* Tier scheduler & GPU animation evaluation settings (edited by the UI, read by TierScheduler, AnimationSystem and the renderer) */
+    RAnimation::EvalMode miEvalMode = RAnimation::EvalMode::PerCharacter; // legacy mirror of global forced tier for CLI/bench
+    RAnimation::TierSchedulerSettings miTierSettings{};
+    RAnimation::TierSchedulerStats miTierStats{};
+    bool miResetTierScheduler = false; // set on scene clear / import / checkpoint load so TierScheduler drops stale history
     int miTrackPhases = 8;            // tier C: phase buckets per clip (tracks = clips x phases)
     bool miTrsInterpolate = true;     // tier C: interpolate between texture rows (off = nearest row)
     float miTrackGlobalTimeSec = 0.0f; // advanced once per frame by AnimationSystem
+
+    bool IsCharacterInstance(const RAnimation::ModelInstance* instance) const;
 
     /* debug lines for this frame (CollisionSystem::BuildDebugLines + level statics), drawn by GizmoDrawPass */
     RAnimation::DebugLineList miDebugLines{};

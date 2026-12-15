@@ -62,12 +62,14 @@ namespace RAnimation
                     true};
         }
 
+        // Local TRS output written by HybridEvalComputePass (and future GpuIKComputePass), read by
+        // BoneMatrixComputePass. Uses RNodeTransformData (48 bytes) instead of mat4 (64 bytes).
         inline BufferDesc TRSMatrix(const RenderResourceBudget& budget)
         {
             return {SceneResourceNames::kTRSMatrixBuffer,
-                    sizeof(glm::mat4),
+                    sizeof(RNodeTransformData),
                     budget.GetMaxNodeTransforms(),
-                    sizeof(glm::mat4),
+                    sizeof(RNodeTransformData),
                     nri::BufferUsageBits::SHADER_RESOURCE | nri::BufferUsageBits::SHADER_RESOURCE_STORAGE,
                     nri::MemoryLocation::DEVICE,
                     true};

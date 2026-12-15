@@ -20,7 +20,7 @@ namespace RAnimation
         // (upload may be refused, e.g. a texture above the device limit).
         if (EvalModeUsesTrsTexture(requested) && (!model.IsTrsTexReady() || !model.TrsTexGpu().IsReady()))
         {
-            return EvalMode::Cpu;
+            return EvalMode::PerCharacter;
         }
         return requested;
     }
@@ -56,7 +56,6 @@ namespace RAnimation
         mStats = Stats{};
 
         scene.miTrackGlobalTimeSec += deltaTime;
-        const EvalMode requested = scene.miEvalMode;
         const int phases = std::max(1, scene.miTrackPhases);
 
         for (const std::shared_ptr<ModelInstance>& instance : scene.miModelInstances)
@@ -71,15 +70,16 @@ namespace RAnimation
                 continue;
             }
 
-            const EvalMode mode = EffectiveMode(*model, requested);
+            // Per-instance tier decided by TierScheduler (with .trstex capability safety check).
+            const EvalMode mode = EffectiveMode(*model, instance->GetEffectiveEvalMode());
             instance->SetEffectiveEvalMode(mode);
 
             if (mode == EvalMode::Tracks)
             {
                 // No per-instance graph work: the drawn pose is the track's clip at the track's time.
-                const InstanceSettings settings = instance->GetInstanceSettings();
-                const int clip = std::min<int>(static_cast<int>(settings.mAnimClipNr), static_cast<int>(model->GetAnimClips().size()) - 1);
-                const int bucket = TrackBucket(settings.mAnimPhase, phases);
+                const int clip = std::min<int>(static_cast<int>(instance->GetEffectiveTrackClip()),
+                                               static_cast<int>(model->GetAnimClips().size()) - 1);
+                const int bucket = TrackBucket(instance->GetEffectiveTrackPhase(), phases);
                 const float timeSec = TrackClipTimeSec(*model->GetAnimClips()[static_cast<size_t>(clip)], bucket, phases, scene.miTrackGlobalTimeSec);
                 instance->SetTrackPoseSource(clip, timeSec);
                 ++mStats.instancesTracked;
@@ -93,12 +93,37 @@ namespace RAnimation
                 continue;
             }
             graph->Tick(deltaTime);
-            instance->MarkCpuPoseDirty();
+
+            if (EvalModeIsCpuAuthoritative(mode))
+            {
+                // Single-pass CPU-authoritative pose: move the freshly evaluated slot directly into
+                // mCpuPose (zero copy) and mark it clean so CollisionSystem, Camera, and
+                // HybridEvalComputePass all reuse the exact same pose without re-evaluating.
+                if (graph->Work().slotCount == 1 && graph->Work().slotData.size() == model->GetNodeList().size())
+                {
+                    instance->MutableCpuPose().swap(graph->Work().slotData);
+                    // Keep graph->Work() internally consistent now that its slot payload was moved out.
+                    graph->Work().slotCount = 0;
+                    graph->Work().slotData.clear();
+                    graph->Work().terms.clear();
+                    instance->MarkCpuPoseClean();
+                    mStats.slotTransforms += instance->MutableCpuPose().size();
+                }
+                else
+                {
+                    instance->MarkCpuPoseDirty();
+                }
+            }
+            else
+            {
+                // GPU-authoritative (tier B): do not compute mCpuPose; mark dirty so only --verify can ask.
+                instance->MarkCpuPoseDirty();
+                mStats.slotTransforms += graph->Work().slotData.size();
+            }
 
             ++mStats.instancesTicked;
             mStats.updateVisits += graph->NumUpdateVisits;
             mStats.evaluateVisits += graph->NumEvaluateVisits;
-            mStats.slotTransforms += graph->Work().slotData.size();
             mStats.terms += graph->Work().terms.size();
         }
 

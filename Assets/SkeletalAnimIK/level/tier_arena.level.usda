@@ -1,0 +1,1755 @@
+#usda 1.0
+(
+    defaultPrim = "Scene"
+    doc = "SkeletalAnimIK 160m x 160m concentric A/B/C Tier Arena test level (92 UAL_Mannequin: A/B/C zones, BudgetCap, Hysteresis, Patrol Agents, AgentFloor, ScreenRatio, Off-Screen)."
+    metersPerUnit = 1
+    subLayers = [
+        @../environments/tier_arena/Tier_Arena.static.usda@
+    ]
+    upAxis = "Y"
+)
+
+def Xform "Scene" (
+    customData = {
+        dictionary ranim = {
+            int activeCamera = 0
+            dictionary cam0 = {
+                float far = 500
+                float fov = 60
+                float near = 0.1
+                float pitch = -16
+                float3 position = (0.0, 6.0, 2.0)
+                float yaw = 270
+            }
+        }
+    }
+)
+{
+    def Xform "Instance_0" (
+        doc = "player_hero"
+        customData = {
+            dictionary ranim = {
+                dictionary agent = {
+                    float fovHalfDeg = 60.0
+                    bool possessed = 0
+                    float proximityRadius = 8.0
+                    float sightRange = 20.0
+                    float tickHz = 0.0
+                    string tree = ""
+                }
+                int animClipNr = 0
+                float animPhase = 0.0
+                uint64 entityId = 1
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (0.0, 0.0, -5.5)
+        float3 xformOp:rotateXYZ = (0, 0.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_1" (
+        doc = "agent_near_stairs"
+        customData = {
+            dictionary ranim = {
+                dictionary agent = {
+                    float fovHalfDeg = 60.0
+                    bool possessed = 0
+                    float proximityRadius = 8.0
+                    float sightRange = 20.0
+                    float tickHz = 0.0
+                    string tree = ""
+                }
+                int animClipNr = 0
+                float animPhase = 0.1
+                uint64 entityId = 2
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-4.8, 0.0, -3.5)
+        float3 xformOp:rotateXYZ = (0, -90.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_2" (
+        doc = "agent_near_cover"
+        customData = {
+            dictionary ranim = {
+                dictionary agent = {
+                    float fovHalfDeg = 60.0
+                    bool possessed = 0
+                    float proximityRadius = 8.0
+                    float sightRange = 20.0
+                    float tickHz = 0.0
+                    string tree = ""
+                }
+                int animClipNr = 0
+                float animPhase = 0.2
+                uint64 entityId = 3
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (6.2, 0.0, -6.8)
+        float3 xformOp:rotateXYZ = (0, 45.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_3" (
+        doc = "tierA_push_0"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 5
+                float animPhase = 0.15
+                uint64 entityId = 4
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-2.5, 0.0, -8.0)
+        float3 xformOp:rotateXYZ = (0, 90.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_4" (
+        doc = "tierA_push_1"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 12
+                float animPhase = 0.45
+                uint64 entityId = 5
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-2.05, 0.0, -8.0)
+        float3 xformOp:rotateXYZ = (0, -90.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_5" (
+        doc = "tierA_crowd_0"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 24
+                float animPhase = 0.1
+                uint64 entityId = 6
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (2.4, 0.0, -7.8)
+        float3 xformOp:rotateXYZ = (0, -15.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_6" (
+        doc = "tierA_crowd_1"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 40
+                float animPhase = 0.27
+                uint64 entityId = 7
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-0.4, 0.0, -9.8)
+        float3 xformOp:rotateXYZ = (0, 10.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_7" (
+        doc = "tierA_crowd_2"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 60
+                float animPhase = 0.44
+                uint64 entityId = 8
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (3.8, 0.0, -10.0)
+        float3 xformOp:rotateXYZ = (0, -30.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_8" (
+        doc = "tierA_crowd_3"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 85
+                float animPhase = 0.61
+                uint64 entityId = 9
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-4.2, 0.0, -10.2)
+        float3 xformOp:rotateXYZ = (0, 25.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_9" (
+        doc = "tierA_crowd_4"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 110
+                float animPhase = 0.78
+                uint64 entityId = 10
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (1.2, 0.0, -11.2)
+        float3 xformOp:rotateXYZ = (0, 0.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_10" (
+        doc = "hyst_AB_0"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 0
+                float animPhase = 0.05
+                uint64 entityId = 11
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-5.5, 0.0, -13.2)
+        float3 xformOp:rotateXYZ = (0, 20.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_11" (
+        doc = "hyst_AB_1"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 5
+                float animPhase = 0.28
+                uint64 entityId = 12
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-1.8, 0.0, -14.2)
+        float3 xformOp:rotateXYZ = (0, 5.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_12" (
+        doc = "hyst_AB_2"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 12
+                float animPhase = 0.51
+                uint64 entityId = 13
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (2.0, 0.0, -14.3)
+        float3 xformOp:rotateXYZ = (0, -10.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_13" (
+        doc = "hyst_AB_3"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 24
+                float animPhase = 0.74
+                uint64 entityId = 14
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (5.8, 0.0, -13.4)
+        float3 xformOp:rotateXYZ = (0, -25.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_14" (
+        doc = "agent_patrol_0"
+        customData = {
+            dictionary ranim = {
+                dictionary agent = {
+                    float fovHalfDeg = 60.0
+                    bool possessed = 0
+                    float proximityRadius = 8.0
+                    float sightRange = 20.0
+                    float tickHz = 0.0
+                    string tree = "behavior/patrol.behaviortree.usda"
+                }
+                int animClipNr = 0
+                float animPhase = 0.0
+                uint64 entityId = 15
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-4.2, 0.0, -18.0)
+        float3 xformOp:rotateXYZ = (0, 0.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_15" (
+        doc = "agent_patrol_1"
+        customData = {
+            dictionary ranim = {
+                dictionary agent = {
+                    float fovHalfDeg = 60.0
+                    bool possessed = 0
+                    float proximityRadius = 8.0
+                    float sightRange = 20.0
+                    float tickHz = 0.0
+                    string tree = "behavior/patrol.behaviortree.usda"
+                }
+                int animClipNr = 0
+                float animPhase = 0.3
+                uint64 entityId = 16
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-4.5, 0.0, -31.0)
+        float3 xformOp:rotateXYZ = (0, 180.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_16" (
+        doc = "agent_patrol_2"
+        customData = {
+            dictionary ranim = {
+                dictionary agent = {
+                    float fovHalfDeg = 60.0
+                    bool possessed = 0
+                    float proximityRadius = 8.0
+                    float sightRange = 20.0
+                    float tickHz = 0.0
+                    string tree = "behavior/patrol.behaviortree.usda"
+                }
+                int animClipNr = 0
+                float animPhase = 0.6
+                uint64 entityId = 17
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (4.5, 0.0, -36.0)
+        float3 xformOp:rotateXYZ = (0, 0.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_17" (
+        doc = "agent_mid_pillar"
+        customData = {
+            dictionary ranim = {
+                dictionary agent = {
+                    float fovHalfDeg = 60.0
+                    bool possessed = 0
+                    float proximityRadius = 8.0
+                    float sightRange = 20.0
+                    float tickHz = 0.0
+                    string tree = ""
+                }
+                int animClipNr = 0
+                float animPhase = 0.4
+                uint64 entityId = 18
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (11.5, 0.0, -22.5)
+        float3 xformOp:rotateXYZ = (0, -35.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_18" (
+        doc = "tierB_push_0a"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 0
+                float animPhase = 0.0
+                uint64 entityId = 19
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-11.21, 0.0, -21.0)
+        float3 xformOp:rotateXYZ = (0, 90.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_19" (
+        doc = "tierB_push_0b"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 5
+                float animPhase = 0.5
+                uint64 entityId = 20
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-10.79, 0.0, -21.0)
+        float3 xformOp:rotateXYZ = (0, -90.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_20" (
+        doc = "tierB_push_1a"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 5
+                float animPhase = 0.12
+                uint64 entityId = 21
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-0.21, 0.0, -25.5)
+        float3 xformOp:rotateXYZ = (0, 90.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_21" (
+        doc = "tierB_push_1b"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 12
+                float animPhase = 0.62
+                uint64 entityId = 22
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (0.21, 0.0, -25.5)
+        float3 xformOp:rotateXYZ = (0, -90.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_22" (
+        doc = "tierB_push_2a"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 12
+                float animPhase = 0.24
+                uint64 entityId = 23
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (14.29, 0.0, -28.0)
+        float3 xformOp:rotateXYZ = (0, 90.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_23" (
+        doc = "tierB_push_2b"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 24
+                float animPhase = 0.74
+                uint64 entityId = 24
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (14.71, 0.0, -28.0)
+        float3 xformOp:rotateXYZ = (0, -90.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_24" (
+        doc = "tierB_npc_0"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 0
+                float animPhase = 0.08
+                uint64 entityId = 25
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-16.0, 0.0, -19.0)
+        float3 xformOp:rotateXYZ = (0, -180, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_25" (
+        doc = "tierB_npc_1"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 5
+                float animPhase = 0.21
+                uint64 entityId = 26
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-8.5, 0.0, -23.0)
+        float3 xformOp:rotateXYZ = (0, -133, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_26" (
+        doc = "tierB_npc_2"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 12
+                float animPhase = 0.34
+                uint64 entityId = 27
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (7.5, 0.0, -21.5)
+        float3 xformOp:rotateXYZ = (0, -86, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_27" (
+        doc = "tierB_npc_3"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 24
+                float animPhase = 0.47
+                uint64 entityId = 28
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (16.5, 0.0, -18.5)
+        float3 xformOp:rotateXYZ = (0, -39, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_28" (
+        doc = "tierB_npc_4"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 40
+                float animPhase = 0.6
+                uint64 entityId = 29
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-20.0, 0.0, -24.5)
+        float3 xformOp:rotateXYZ = (0, 8, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_29" (
+        doc = "tierB_npc_5"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 60
+                float animPhase = 0.73
+                uint64 entityId = 30
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-13.5, 0.0, -29.0)
+        float3 xformOp:rotateXYZ = (0, 55, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_30" (
+        doc = "tierB_npc_6"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 85
+                float animPhase = 0.86
+                uint64 entityId = 31
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-1.5, 0.0, -30.5)
+        float3 xformOp:rotateXYZ = (0, 102, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_31" (
+        doc = "tierB_npc_7"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 110
+                float animPhase = 0.99
+                uint64 entityId = 32
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (8.5, 0.0, -29.5)
+        float3 xformOp:rotateXYZ = (0, 149, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_32" (
+        doc = "tierB_npc_8"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 0
+                float animPhase = 0.12
+                uint64 entityId = 33
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (19.5, 0.0, -24.0)
+        float3 xformOp:rotateXYZ = (0, -164, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_33" (
+        doc = "tierB_npc_9"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 5
+                float animPhase = 0.25
+                uint64 entityId = 34
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-18.0, 0.0, -33.5)
+        float3 xformOp:rotateXYZ = (0, -117, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_34" (
+        doc = "tierB_npc_10"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 12
+                float animPhase = 0.38
+                uint64 entityId = 35
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-9.0, 0.0, -34.5)
+        float3 xformOp:rotateXYZ = (0, -70, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_35" (
+        doc = "tierB_npc_11"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 24
+                float animPhase = 0.51
+                uint64 entityId = 36
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (1.0, 0.0, -35.0)
+        float3 xformOp:rotateXYZ = (0, -23, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_36" (
+        doc = "tierB_npc_12"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 40
+                float animPhase = 0.64
+                uint64 entityId = 37
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (11.0, 0.0, -34.0)
+        float3 xformOp:rotateXYZ = (0, 24, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_37" (
+        doc = "tierB_npc_13"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 60
+                float animPhase = 0.77
+                uint64 entityId = 38
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (18.5, 0.0, -32.0)
+        float3 xformOp:rotateXYZ = (0, 71, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_38" (
+        doc = "agent_far_floor_0"
+        customData = {
+            dictionary ranim = {
+                dictionary agent = {
+                    float fovHalfDeg = 60.0
+                    bool possessed = 0
+                    float proximityRadius = 8.0
+                    float sightRange = 20.0
+                    float tickHz = 0.0
+                    string tree = ""
+                }
+                int animClipNr = 0
+                float animPhase = 0.2
+                uint64 entityId = 39
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-7.5, 0.0, -53.0)
+        float3 xformOp:rotateXYZ = (0, 15.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_39" (
+        doc = "agent_far_floor_1"
+        customData = {
+            dictionary ranim = {
+                dictionary agent = {
+                    float fovHalfDeg = 60.0
+                    bool possessed = 0
+                    float proximityRadius = 8.0
+                    float sightRange = 20.0
+                    float tickHz = 0.0
+                    string tree = ""
+                }
+                int animClipNr = 0
+                float animPhase = 0.7
+                uint64 entityId = 40
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (7.5, 0.0, -53.0)
+        float3 xformOp:rotateXYZ = (0, -15.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_40" (
+        doc = "giant_screenratio_0"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 24
+                float animPhase = 0.25
+                uint64 entityId = 41
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-15.0, 0.0, -46.0)
+        float3 xformOp:rotateXYZ = (0, 20.0, 0)
+        float3 xformOp:scale = (2.5, 2.5, 2.5)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_41" (
+        doc = "giant_screenratio_1"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 60
+                float animPhase = 0.75
+                uint64 entityId = 42
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (15.0, 0.0, -46.0)
+        float3 xformOp:rotateXYZ = (0, -20.0, 0)
+        float3 xformOp:scale = (2.5, 2.5, 2.5)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_42" (
+        doc = "tierC_front_0"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 0
+                float animPhase = 0.03
+                uint64 entityId = 43
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-32.787, 0.0, -36.414)
+        float3 xformOp:rotateXYZ = (0, -180, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_43" (
+        doc = "tierC_front_1"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 5
+                float animPhase = 0.22
+                uint64 entityId = 44
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-36.606, 0.0, -46.271)
+        float3 xformOp:rotateXYZ = (0, -127, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_44" (
+        doc = "tierC_front_2"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 12
+                float animPhase = 0.41
+                uint64 entityId = 45
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-39.276, 0.0, -56.731)
+        float3 xformOp:rotateXYZ = (0, -74, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_45" (
+        doc = "tierC_front_3"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 24
+                float animPhase = 0.6
+                uint64 entityId = 46
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-25.269, 0.0, -41.982)
+        float3 xformOp:rotateXYZ = (0, -21, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_46" (
+        doc = "tierC_front_4"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 40
+                float animPhase = 0.79
+                uint64 entityId = 47
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-27.144, 0.0, -52.385)
+        float3 xformOp:rotateXYZ = (0, 32, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_47" (
+        doc = "tierC_front_5"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 60
+                float animPhase = 0.98
+                uint64 entityId = 48
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-27.778, 0.0, -63.162)
+        float3 xformOp:rotateXYZ = (0, 85, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_48" (
+        doc = "tierC_front_6"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 85
+                float animPhase = 0.17
+                uint64 entityId = 49
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-16.829, 0.0, -46.019)
+        float3 xformOp:rotateXYZ = (0, 138, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_49" (
+        doc = "tierC_front_7"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 110
+                float animPhase = 0.36
+                uint64 entityId = 50
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-16.693, 0.0, -56.589)
+        float3 xformOp:rotateXYZ = (0, -169, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_50" (
+        doc = "tierC_front_8"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 0
+                float animPhase = 0.55
+                uint64 entityId = 51
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-15.266, 0.0, -67.29)
+        float3 xformOp:rotateXYZ = (0, -116, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_51" (
+        doc = "tierC_front_9"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 5
+                float animPhase = 0.74
+                uint64 entityId = 52
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-7.775, 0.0, -48.379)
+        float3 xformOp:rotateXYZ = (0, -63, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_52" (
+        doc = "tierC_front_10"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 12
+                float animPhase = 0.93
+                uint64 entityId = 53
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-5.633, 0.0, -58.731)
+        float3 xformOp:rotateXYZ = (0, -10, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_53" (
+        doc = "tierC_front_11"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 24
+                float animPhase = 0.12
+                uint64 entityId = 54
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-2.199, 0.0, -68.965)
+        float3 xformOp:rotateXYZ = (0, 43, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_54" (
+        doc = "tierC_front_12"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 40
+                float animPhase = 0.31
+                uint64 entityId = 55
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (1.561, 0.0, -48.975)
+        float3 xformOp:rotateXYZ = (0, 96, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_55" (
+        doc = "tierC_front_13"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 60
+                float animPhase = 0.5
+                uint64 entityId = 56
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (5.633, 0.0, -58.731)
+        float3 xformOp:rotateXYZ = (0, 149, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_56" (
+        doc = "tierC_front_14"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 85
+                float animPhase = 0.69
+                uint64 entityId = 57
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (10.949, 0.0, -68.126)
+        float3 xformOp:rotateXYZ = (0, -158, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_57" (
+        doc = "tierC_front_15"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 110
+                float animPhase = 0.88
+                uint64 entityId = 58
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (10.841, 0.0, -47.786)
+        float3 xformOp:rotateXYZ = (0, -105, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_58" (
+        doc = "tierC_front_16"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 0
+                float animPhase = 0.07
+                uint64 entityId = 59
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (16.693, 0.0, -56.589)
+        float3 xformOp:rotateXYZ = (0, -52, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_59" (
+        doc = "tierC_front_17"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 5
+                float animPhase = 0.26
+                uint64 entityId = 60
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (23.698, 0.0, -64.803)
+        float3 xformOp:rotateXYZ = (0, 1, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_60" (
+        doc = "tierC_front_18"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 12
+                float animPhase = 0.45
+                uint64 entityId = 61
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (19.726, 0.0, -44.854)
+        float3 xformOp:rotateXYZ = (0, 54, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_61" (
+        doc = "tierC_front_19"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 24
+                float animPhase = 0.64
+                uint64 entityId = 62
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (27.144, 0.0, -52.385)
+        float3 xformOp:rotateXYZ = (0, 107, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_62" (
+        doc = "tierC_front_20"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 40
+                float animPhase = 0.83
+                uint64 entityId = 63
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (35.582, 0.0, -59.118)
+        float3 xformOp:rotateXYZ = (0, 160, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_63" (
+        doc = "tierC_front_21"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 60
+                float animPhase = 0.02
+                uint64 entityId = 64
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (27.892, 0.0, -40.287)
+        float3 xformOp:rotateXYZ = (0, -147, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_64" (
+        doc = "tierC_front_22"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 85
+                float animPhase = 0.21
+                uint64 entityId = 65
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (36.606, 0.0, -46.271)
+        float3 xformOp:rotateXYZ = (0, -94, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_65" (
+        doc = "tierC_front_23"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 110
+                float animPhase = 0.4
+                uint64 entityId = 66
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (46.17, 0.0, -51.277)
+        float3 xformOp:rotateXYZ = (0, -41, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_66" (
+        doc = "tierC_ring_0"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 12
+                float animPhase = 0.11
+                uint64 entityId = 67
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (46.765, 0.0, -27.0)
+        float3 xformOp:rotateXYZ = (0, -180, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_67" (
+        doc = "tierC_ring_1"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 24
+                float animPhase = 0.38
+                uint64 entityId = 68
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (64.04, 0.0, -15.967)
+        float3 xformOp:rotateXYZ = (0, -109, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_68" (
+        doc = "tierC_ring_2"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 40
+                float animPhase = 0.65
+                uint64 entityId = 69
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (53.967, 0.0, 1.885)
+        float3 xformOp:rotateXYZ = (0, -38, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_69" (
+        doc = "tierC_ring_3"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 60
+                float animPhase = 0.92
+                uint64 entityId = 70
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (62.77, 0.0, 20.395)
+        float3 xformOp:rotateXYZ = (0, 33, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_70" (
+        doc = "tierC_ring_4"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 85
+                float animPhase = 0.19
+                uint64 entityId = 71
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (44.768, 0.0, 30.196)
+        float3 xformOp:rotateXYZ = (0, 104, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_71" (
+        doc = "tierC_ring_5"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 110
+                float animPhase = 0.46
+                uint64 entityId = 72
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (42.424, 0.0, 50.559)
+        float3 xformOp:rotateXYZ = (0, 175, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_72" (
+        doc = "tierC_ring_6"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 0
+                float animPhase = 0.73
+                uint64 entityId = 73
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (21.964, 0.0, 49.331)
+        float3 xformOp:rotateXYZ = (0, -114, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_73" (
+        doc = "tierC_ring_7"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 5
+                float animPhase = 0.0
+                uint64 entityId = 74
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (9.185, 0.0, 65.358)
+        float3 xformOp:rotateXYZ = (0, -43, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_74" (
+        doc = "tierC_ring_8"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 12
+                float animPhase = 0.27
+                uint64 entityId = 75
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-7.515, 0.0, 53.474)
+        float3 xformOp:rotateXYZ = (0, 28, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_75" (
+        doc = "tierC_ring_9"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 24
+                float animPhase = 0.54
+                uint64 entityId = 76
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-26.845, 0.0, 60.294)
+        float3 xformOp:rotateXYZ = (0, 99, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_76" (
+        doc = "tierC_ring_10"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 40
+                float animPhase = 0.81
+                uint64 entityId = 77
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-34.711, 0.0, 41.366)
+        float3 xformOp:rotateXYZ = (0, 170, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_77" (
+        doc = "tierC_ring_11"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 60
+                float animPhase = 0.08
+                uint64 entityId = 78
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-54.716, 0.0, 36.907)
+        float3 xformOp:rotateXYZ = (0, -119, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_78" (
+        doc = "tierC_ring_12"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 85
+                float animPhase = 0.35
+                uint64 entityId = 79
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-51.357, 0.0, 16.687)
+        float3 xformOp:rotateXYZ = (0, -48, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_79" (
+        doc = "tierC_ring_13"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 110
+                float animPhase = 0.62
+                uint64 entityId = 80
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-65.96, 0.0, 2.303)
+        float3 xformOp:rotateXYZ = (0, 23, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_80" (
+        doc = "tierC_ring_14"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 0
+                float animPhase = 0.89
+                uint64 entityId = 81
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-52.396, 0.0, -13.064)
+        float3 xformOp:rotateXYZ = (0, 94, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_81" (
+        doc = "tierC_ring_15"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 5
+                float animPhase = 0.16
+                uint64 entityId = 82
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-57.158, 0.0, -33.0)
+        float3 xformOp:rotateXYZ = (0, 165, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_82" (
+        doc = "offscreen_rear_0"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 0
+                float animPhase = 0.2
+                uint64 entityId = 83
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-5.0, 0.0, 12.5)
+        float3 xformOp:rotateXYZ = (0, 180.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_83" (
+        doc = "offscreen_rear_1"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 5
+                float animPhase = 0.31
+                uint64 entityId = 84
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (0.0, 0.0, 13.0)
+        float3 xformOp:rotateXYZ = (0, 180.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_84" (
+        doc = "offscreen_rear_2"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 12
+                float animPhase = 0.42
+                uint64 entityId = 85
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (5.0, 0.0, 12.5)
+        float3 xformOp:rotateXYZ = (0, 180.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_85" (
+        doc = "offscreen_rear_3"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 24
+                float animPhase = 0.53
+                uint64 entityId = 86
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-9.0, 0.0, 17.0)
+        float3 xformOp:rotateXYZ = (0, 180.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_86" (
+        doc = "offscreen_rear_4"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 40
+                float animPhase = 0.64
+                uint64 entityId = 87
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-3.0, 0.0, 18.0)
+        float3 xformOp:rotateXYZ = (0, 180.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_87" (
+        doc = "offscreen_rear_5"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 60
+                float animPhase = 0.75
+                uint64 entityId = 88
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (3.0, 0.0, 18.0)
+        float3 xformOp:rotateXYZ = (0, 180.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_88" (
+        doc = "offscreen_rear_6"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 85
+                float animPhase = 0.86
+                uint64 entityId = 89
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (9.0, 0.0, 17.0)
+        float3 xformOp:rotateXYZ = (0, 180.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_89" (
+        doc = "offscreen_rear_7"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 110
+                float animPhase = 0.97
+                uint64 entityId = 90
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (-6.0, 0.0, 23.5)
+        float3 xformOp:rotateXYZ = (0, 180.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_90" (
+        doc = "offscreen_rear_8"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 0
+                float animPhase = 0.08
+                uint64 entityId = 91
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (0.0, 0.0, 24.0)
+        float3 xformOp:rotateXYZ = (0, 180.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Instance_91" (
+        doc = "offscreen_rear_9"
+        customData = {
+            dictionary ranim = {
+                int animClipNr = 5
+                float animPhase = 0.19
+                uint64 entityId = 92
+            }
+        }
+        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+    )
+    {
+        double3 xformOp:translate = (6.0, 0.0, 23.5)
+        float3 xformOp:rotateXYZ = (0, 180.0, 0)
+        float3 xformOp:scale = (1.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+}

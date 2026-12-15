@@ -1,5 +1,7 @@
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
+#include <limits>
 #include <unordered_map>
 #include <utility>
 
@@ -178,6 +180,7 @@ bool Model::LoadModel(RRenderData& renderData, std::string modelFilename, unsign
     }
 
     mRootTransformMatrix = loaded.rootTransform;
+    computeLocalBounds();
 
     /* create vertex buffers for the meshes */
     std::vector<nri::Buffer*> uploadBuffers;
@@ -235,6 +238,121 @@ bool Model::LoadModel(RRenderData& renderData, std::string modelFilename, unsign
 
     fmt::print("{}: successfully loaded model '{}' ({})\n", __FUNCTION__, modelFilename, mModelFilename);
     return true;
+}
+
+void Model::computeLocalBounds()
+{
+    mLocalBounds = ModelLocalBounds{};
+    if (mModelMeshes.empty())
+    {
+        return;
+    }
+
+    // For skinned characters, evaluate bind-pose skinning matrices once so the bounds live in exact
+    // canonical Y-up metres regardless of pre-skinning USD extent orientation or root-joint rest rotation.
+    std::vector<glm::mat4> skinMatrices;
+    const bool skinned = !mBoneList.empty() && !mBindPose.empty();
+    if (skinned)
+    {
+        Pose bindView;
+        bindView.bones = mBindPose.data();
+        bindView.count = static_cast<uint32_t>(mBindPose.size());
+        std::vector<glm::mat4> globals;
+        ComputeNodeGlobals(bindView, glm::mat4(1.0f), globals);
+
+        uint32_t maxBoneId = 0;
+        for (const std::shared_ptr<Bone>& bone : mBoneList)
+        {
+            maxBoneId = std::max(maxBoneId, bone->GetBoneId());
+        }
+        skinMatrices.assign(static_cast<size_t>(maxBoneId) + 1, glm::mat4(1.0f));
+        for (const std::shared_ptr<Bone>& bone : mBoneList)
+        {
+            const int32_t nodeIdx = FindNodeIndex(bone->GetBoneName());
+            if (nodeIdx >= 0 && static_cast<size_t>(nodeIdx) < globals.size())
+            {
+                skinMatrices[bone->GetBoneId()] = globals[static_cast<size_t>(nodeIdx)] * bone->GetOffsetMatrix();
+            }
+        }
+    }
+
+    auto evalVertexPos = [&](const RVertex& v) -> glm::vec3
+    {
+        if (!skinned)
+        {
+            return v.position;
+        }
+        const float wSum = v.boneWeight.x + v.boneWeight.y + v.boneWeight.z + v.boneWeight.w;
+        if (wSum <= 1e-6f)
+        {
+            return v.position;
+        }
+        const float invW = 1.0f / wSum;
+        glm::mat4 m(0.0f);
+        for (int k = 0; k < 4; ++k)
+        {
+            const float w = v.boneWeight[k];
+            const uint32_t b = v.boneNumber[k];
+            if (w > 0.0f && b < skinMatrices.size())
+            {
+                m += skinMatrices[b] * (w * invW);
+            }
+        }
+        return glm::vec3(m * glm::vec4(v.position, 1.0f));
+    };
+
+    size_t totalVerts = 0;
+    for (const RMesh& mesh : mModelMeshes)
+    {
+        totalVerts += mesh.vertices.size();
+    }
+    std::vector<glm::vec3> evaluatedPositions;
+    evaluatedPositions.reserve(totalVerts);
+
+    glm::vec3 bmin(std::numeric_limits<float>::max());
+    glm::vec3 bmax(std::numeric_limits<float>::lowest());
+    for (const RMesh& mesh : mModelMeshes)
+    {
+        for (const RVertex& v : mesh.vertices)
+        {
+            const glm::vec3 p = evalVertexPos(v);
+            if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
+            {
+                continue;
+            }
+            bmin = glm::min(bmin, p);
+            bmax = glm::max(bmax, p);
+            evaluatedPositions.push_back(p);
+        }
+    }
+    if (evaluatedPositions.empty())
+    {
+        return;
+    }
+
+    const glm::vec3 center = 0.5f * (bmin + bmax);
+    float maxDistSq = 0.0f;
+    for (const glm::vec3& p : evaluatedPositions)
+    {
+        const glm::vec3 d = p - center;
+        maxDistSq = std::max(maxDistSq, glm::dot(d, d));
+    }
+
+    // Pad tight bind-pose sphere radius by 5% to give conservative reach headroom for running / swinging limbs.
+    constexpr float kAnimReachPadding = 1.05f;
+    const float tightRadius = std::sqrt(maxDistSq);
+    mLocalBounds.aabbMin = bmin;
+    mLocalBounds.aabbMax = bmax;
+    mLocalBounds.sphereCenter = center;
+    mLocalBounds.sphereRadius = std::max(0.05f, tightRadius * kAnimReachPadding);
+    mLocalBounds.valid = true;
+
+    fmt::print("{}: - canonical bounds AABB=({:.2f},{:.2f},{:.2f})..({:.2f},{:.2f},{:.2f}) sphere center=({:.2f},{:.2f},{:.2f}) r={:.2f} m\n",
+               __FUNCTION__,
+               bmin.x, bmin.y, bmin.z,
+               bmax.x, bmax.y, bmax.z,
+               center.x, center.y, center.z,
+               mLocalBounds.sphereRadius);
 }
 
 glm::mat4 Model::GetRootTranformationMatrix()

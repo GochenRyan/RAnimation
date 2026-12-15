@@ -4,12 +4,11 @@
 
 namespace RAnimation
 {
-    // The three GPU dispatch tiers plus the CPU-only baseline. All tiers run the same hybrid_eval kernel;
-    // they differ only in how the CPU issues the dispatches and fills the Work table:
-    //   Cpu          - whole graph on the CPU, one upload slot per instance, Dispatch(N,1,1) per model
-    //   PerCharacter - A: one Work per instance, Dispatch(1,1,1) issued once per instance
-    //   PerNpc       - B: one Work per instance, Dispatch(N,1,1) once per model
-    //   Tracks       - C: one Work per (clip, phase bucket) track, Dispatch(T,1,1); crowd draw indexes tracks
+    // Evaluation tiers:
+    //   Cpu          - legacy alias for CPU-authoritative single-pass evaluation
+    //   PerCharacter - A (Hero): CPU-authoritative 1-pass -> 1-slot upload -> batched GPU FK + skinning
+    //   PerNpc       - B (Mid NPC): GPU HybridEvaluator / PerNpc batched blending
+    //   Tracks       - C (Crowd): GPU shared (clip, phase bucket) tracks; sparse active tracks
     enum class EvalMode : uint8_t
     {
         Cpu = 0,
@@ -24,20 +23,25 @@ namespace RAnimation
         switch (mode)
         {
         case EvalMode::Cpu:
-            return "CPU (baseline)";
+            return "A: CPU auth";
         case EvalMode::PerCharacter:
-            return "A: per character";
+            return "A: Hero (CPU auth)";
         case EvalMode::PerNpc:
-            return "B: per NPC";
+            return "B: Mid NPC (GPU)";
         case EvalMode::Tracks:
-            return "C: tracks (crowd)";
+            return "C: Crowd (Tracks)";
         default:
             return "?";
         }
     }
 
+    inline bool EvalModeIsCpuAuthoritative(EvalMode mode)
+    {
+        return mode == EvalMode::Cpu || mode == EvalMode::PerCharacter;
+    }
+
     inline bool EvalModeUsesTrsTexture(EvalMode mode)
     {
-        return mode != EvalMode::Cpu;
+        return mode == EvalMode::PerNpc || mode == EvalMode::Tracks;
     }
 } // namespace RAnimation

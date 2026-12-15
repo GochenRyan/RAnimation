@@ -496,9 +496,10 @@ namespace RAnimation
         const Agent* agent = nullptr;
         const BehaviorTreeBrain* live = nullptr;
         ModelAndInstanceData& scene = sceneEditor.ModelData();
-        if (mCharacters != nullptr && !scene.miModelInstances.empty())
+        if (mCharacters != nullptr && scene.miSelectedInstance >= 0 &&
+            scene.miSelectedInstance < static_cast<int>(scene.miModelInstances.size()))
         {
-            const auto& instance = scene.miModelInstances[std::clamp(scene.miSelectedInstance, 0, static_cast<int>(scene.miModelInstances.size()) - 1)];
+            const auto& instance = scene.miModelInstances[static_cast<size_t>(scene.miSelectedInstance)];
             agent = mCharacters->FindByInstance(instance.get());
             const auto* bt = agent != nullptr ? dynamic_cast<const BehaviorTreeBrain*>(agent->OwnBrain()) : nullptr;
             if (bt != nullptr && bFollowSelectedAgent && !editMode && !mDirty && bt->Tree()->path != mPath && !bt->Tree()->path.empty())

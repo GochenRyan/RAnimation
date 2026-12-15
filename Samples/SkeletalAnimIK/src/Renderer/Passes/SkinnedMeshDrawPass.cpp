@@ -231,26 +231,23 @@ namespace RAnimation
 
             const uint32_t boneCount = group.gpu.numberOfBones;
             const uint32_t requiredBoneMatrices = group.gpu.instanceCount * boneCount;
-            if (group.gpu.boneMatrixOffset + requiredBoneMatrices > context.sceneFrame->uploadedBoneOffsetMatrixCount)
+            if (group.gpu.boneMatrixOffset + requiredBoneMatrices > context.sceneFrame->allocatedBoneMatrixCount)
             {
                 fmt::print(stderr,
                            fg(fmt::color::red),
-                           "SkinnedMeshDrawPass error: skinning range for model '{}' exceeds uploaded bone matrices "
-                           "(offset={}, required={}, uploaded={})\n",
+                           "SkinnedMeshDrawPass error: skinning range for model '{}' exceeds allocated bone matrices "
+                           "(offset={}, required={}, allocated={})\n",
                            model->GetModelFileName(),
                            group.gpu.boneMatrixOffset,
                            requiredBoneMatrices,
-                           context.sceneFrame->uploadedBoneOffsetMatrixCount);
+                           context.sceneFrame->allocatedBoneMatrixCount);
                 return;
             }
-
-            const auto pickBaseIter = context.sceneFrame->pickBaseByModel.find(model->GetModelFileName());
-            const uint32_t pickBase = pickBaseIter != context.sceneFrame->pickBaseByModel.end() ? pickBaseIter->second : 0;
 
             PushConstants pushConstants = {};
             pushConstants.modelStride = static_cast<int>(boneCount);
             pushConstants.worldPosOffset = static_cast<int>(group.gpu.boneMatrixOffset);
-            pushConstants.pickIDBase = static_cast<int>(pickBase);
+            pushConstants.pickIDBase = static_cast<int>(group.pickBase);
             pushConstants.crowdInstanceBase = static_cast<int>(group.crowdInstanceBase);
 
             context.NRI.CmdSetPipelineLayout(context.commandBuffer,

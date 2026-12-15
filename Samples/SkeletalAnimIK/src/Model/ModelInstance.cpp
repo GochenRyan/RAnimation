@@ -3,6 +3,7 @@
 #include <glm/glm.hpp>
 
 #include <Model/ModelInstance.h>
+#include <Model/ModelAndInstanceData.h>
 #include <AnimGraph/AnimGraphInstance.h> // complete type for the unique_ptr member
 
 using namespace RAnimation;
@@ -91,9 +92,39 @@ std::vector<glm::mat4> ModelInstance::GetBoneMatrices()
 
 void ModelInstance::SetInstanceSettings(InstanceSettings settings)
 {
+    // Local pose does not depend on root world transform (position / rotation / scale). Only dirty
+    // mCpuPoseDirty when animation-driving parameters actually change, preventing collision root pushes
+    // from forcing a redundant CPU pose re-evaluation.
+    const bool animChanged = mInstanceSettings.mAnimClipNr != settings.mAnimClipNr ||
+                             mInstanceSettings.mAnimPlayTimePos != settings.mAnimPlayTimePos ||
+                             mInstanceSettings.mAnimSpeedFactor != settings.mAnimSpeedFactor ||
+                             mInstanceSettings.mAnimPhase != settings.mAnimPhase;
+    const bool clipOrPhaseChanged =
+            mInstanceSettings.mAnimClipNr != settings.mAnimClipNr || mInstanceSettings.mAnimPhase != settings.mAnimPhase;
     mInstanceSettings = settings;
-    mCpuPoseDirty = true;
+    if (animChanged)
+    {
+        mCpuPoseDirty = true;
+    }
+    if (clipOrPhaseChanged)
+    {
+        mHasRuntimeTrackHandoff = false;
+    }
     UpdateModelRootMatrix();
+}
+
+bool ModelAndInstanceData::IsCharacterInstance(const RAnimation::ModelInstance* instance) const
+{
+    if (instance == nullptr)
+    {
+        return false;
+    }
+    std::shared_ptr<Model> model = const_cast<ModelInstance*>(instance)->GetModel();
+    if (!model || IsStaticLayerModel(model.get()))
+    {
+        return false;
+    }
+    return model->HasAnimations() && !model->GetBoneList().empty();
 }
 
 InstanceSettings ModelInstance::GetInstanceSettings()

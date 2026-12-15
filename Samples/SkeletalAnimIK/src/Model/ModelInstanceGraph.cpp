@@ -1,5 +1,7 @@
 // ModelInstance: per-instance AnimGraph ownership and the on-demand CPU pose (split out of ModelInstance.cpp).
 
+#include <atomic>
+
 #include <fmt/base.h>
 #include <fmt/color.h>
 
@@ -9,6 +11,21 @@
 #include <Model/ModelInstance.h>
 
 using namespace RAnimation;
+
+namespace
+{
+    std::atomic<uint64_t> gIllegalCpuPoseCalls{0};
+}
+
+uint64_t ModelInstance::GetIllegalCpuPoseCalls()
+{
+    return gIllegalCpuPoseCalls.load(std::memory_order_relaxed);
+}
+
+void ModelInstance::ResetIllegalCpuPoseCalls()
+{
+    gIllegalCpuPoseCalls.store(0, std::memory_order_relaxed);
+}
 
 ModelInstance::~ModelInstance() = default;
 
@@ -57,10 +74,26 @@ AnimGraphInstance* ModelInstance::EnsureGraph(EvalMode mode, float trackGlobalTi
         asset = mImplicitAsset;
     }
 
-    const bool needsRebuild = mGraphDirty || !mGraph || mGraph->Asset() != asset || mGraph->Mode() != mode ||
-                              mGraphRevision != asset->Revision;
-    if (!needsRebuild)
+    const bool needsFullRebuild = mGraphDirty || !mGraph || mGraph->Asset() != asset || mGraphRevision != asset->Revision;
+    if (!needsFullRebuild)
     {
+        if (mGraph->Mode() != mode)
+        {
+            // A <-> B transition: swap evaluator in place without destroying BakedGraph runtime state
+            // (preserves CrossfadeSelect blends, AnimSlot montages, BlendSpace inputs and node pointers).
+            std::string error;
+            const bool ok = mGraph->SetEvalMode(mode, error);
+            if (!ok)
+            {
+                if (mGraphError != error)
+                {
+                    fmt::print(stderr, fg(fmt::color::yellow), "ModelInstance: graph '{}' mode switch unusable: {}\n", asset->Name, error);
+                }
+                mGraphError = error;
+                return nullptr;
+            }
+            mGraphError.clear();
+        }
         return mGraph->Usable() ? mGraph.get() : nullptr;
     }
 
@@ -103,8 +136,21 @@ void ModelInstance::SetEffectiveEvalMode(EvalMode mode)
     }
 }
 
-const std::vector<Transform>& ModelInstance::EnsureCpuPose()
+const std::vector<Transform>& ModelInstance::EnsureCpuPose(bool allowNonCpuAuth)
 {
+    if (!allowNonCpuAuth && !IsCpuAuthoritative() && mModel && mModel->HasAnimations() && !mModel->GetBoneList().empty())
+    {
+        const uint64_t count = gIllegalCpuPoseCalls.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (count <= 8 || (count % 120) == 0)
+        {
+            fmt::print(stderr,
+                       fg(fmt::color::yellow),
+                       "Guardrail warning: EnsureCpuPose() called on GPU-authoritative instance (entity={}, mode={}, total={})\n",
+                       mEntityId,
+                       EvalModeName(mEffectiveMode),
+                       count);
+        }
+    }
     if (!mCpuPoseDirty || !mModel)
     {
         return mCpuPose;
@@ -148,9 +194,9 @@ const std::vector<Transform>& ModelInstance::EnsureCpuPose()
     return mCpuPose;
 }
 
-Pose ModelInstance::GetCpuPose()
+Pose ModelInstance::GetCpuPose(bool allowNonCpuAuth)
 {
-    const std::vector<Transform>& pose = EnsureCpuPose();
+    const std::vector<Transform>& pose = EnsureCpuPose(allowNonCpuAuth);
     Pose p;
     p.bones = const_cast<Transform*>(pose.data());
     p.count = static_cast<uint32_t>(pose.size());

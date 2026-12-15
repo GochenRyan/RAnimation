@@ -163,14 +163,27 @@ namespace RAnimation
         }
 
         mPlan = AnalyzeExecPlan(mAsset->RuntimeDesc);
+        return SetEvalMode(mode, outError);
+    }
 
+    bool AnimGraphInstance::SetEvalMode(EvalMode mode, std::string& outError)
+    {
+        mMode = mode;
+        mError.clear();
+        mEvaluator.reset();
+        if (!mBaked)
+        {
+            mError = "graph is not baked";
+            outError = mError;
+            return false;
+        }
         switch (mode)
         {
-        case EvalMode::PerCharacter:
         case EvalMode::PerNpc:
             mEvaluator = std::make_unique<HybridEvaluator>(*this);
             break;
-        case EvalMode::Tracks: // per-instance graphs are not evaluated in C; keep the CPU evaluator for the camera pose
+        case EvalMode::PerCharacter:
+        case EvalMode::Tracks:
         case EvalMode::Cpu:
         default:
             mEvaluator = std::make_unique<GraphCpuEvaluator>(*this);
@@ -183,6 +196,70 @@ namespace RAnimation
             return false;
         }
         return true;
+    }
+
+    bool AnimGraphInstance::ExtractDominantClip(int& outClipIndex, float& outTimeSec) const
+    {
+        if (!mBaked)
+        {
+            return false;
+        }
+        // Prefer the flattened hybrid samples when available (accurately weights BlendSpace/Crossfade/AnimSlot).
+        std::vector<HybridSample> samples;
+        std::vector<float> masks;
+        std::string err;
+        if (BuildHybridSamples(*this, samples, masks, err))
+        {
+            NormalizeHybrid(samples);
+            float bestWeight = -1.0f;
+            for (const HybridSample& s : samples)
+            {
+                if (!s.bExternal && s.Weight > bestWeight)
+                {
+                    bestWeight = s.Weight;
+                    outClipIndex = s.Index;
+                    outTimeSec = s.TimeSec;
+                }
+            }
+            if (bestWeight >= 0.0f)
+            {
+                return true;
+            }
+        }
+        // Fallback: pick the ClipPlayer with the highest LastWeight.
+        float bestWeight = -1.0f;
+        for (const auto& node : mBaked->Storage)
+        {
+            if (const auto* clip = dynamic_cast<const ClipPlayer*>(node.get()))
+            {
+                if (clip->LastWeight > bestWeight)
+                {
+                    bestWeight = clip->LastWeight;
+                    outClipIndex = clip->ClipIndex;
+                    outTimeSec = clip->Time;
+                }
+            }
+        }
+        return bestWeight >= 0.0f;
+    }
+
+    void AnimGraphInstance::SeedFromTrack(int clipIndex, float timeSec)
+    {
+        if (!mBaked)
+        {
+            return;
+        }
+        for (const auto& node : mBaked->Storage)
+        {
+            if (auto* clip = dynamic_cast<ClipPlayer*>(node.get()))
+            {
+                if (clip->ClipIndex == clipIndex)
+                {
+                    clip->Time = timeSec;
+                    clip->NormalizeTime();
+                }
+            }
+        }
     }
 
     void AnimGraphInstance::Tick(float deltaTime)

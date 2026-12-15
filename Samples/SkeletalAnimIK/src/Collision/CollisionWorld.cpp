@@ -34,6 +34,7 @@
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/MutableCompoundShape.h>
+#include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
@@ -131,6 +132,8 @@ namespace RAnimation
         {
             bool used = false;
             JPH::BodyID body;
+            CollisionBodyKind kind = CollisionBodyKind::PerBone;
+            float rootCapsuleScale = 1.0f;
             uint32_t shapeCount = 0;
             std::vector<CollisionShapeDesc::Type> shapeTypes; // for debugging / telemetry
         };
@@ -328,7 +331,69 @@ namespace RAnimation
             return nullptr;
         }
 
-        bool AddBodyImpl(uint32_t slot, const CollisionProfile& profile, const glm::vec3& position, std::string& outError)
+        static JPH::ShapeSettings::ShapeResult BuildCompoundShape(const CollisionProfile& profile,
+                                                                  std::vector<CollisionShapeDesc::Type>& outTypes,
+                                                                  std::string& outError)
+        {
+            JPH::MutableCompoundShapeSettings settings;
+            outTypes.clear();
+            for (const CollisionShapeDesc& d : profile.shapes)
+            {
+                if (d.nodeIndex < 0)
+                {
+                    continue;
+                }
+                if (outTypes.size() >= kMaxShapesPerBody)
+                {
+                    outError = fmt::format("'{}': more than {} shapes per body", profile.path, kMaxShapesPerBody);
+                    return JPH::ShapeSettings::ShapeResult();
+                }
+                settings.AddShape(ToJph(d.center), ToJph(d.rotation), MakeShape(d).GetPtr());
+                outTypes.push_back(d.type);
+            }
+            if (outTypes.empty())
+            {
+                outError = fmt::format("'{}': no resolvable shapes", profile.path);
+                return JPH::ShapeSettings::ShapeResult();
+            }
+            JPH::ShapeSettings::ShapeResult result = settings.Create();
+            if (result.HasError())
+            {
+                outError = fmt::format("'{}': compound shape: {}", profile.path, result.GetError().c_str());
+            }
+            return result;
+        }
+
+        static JPH::ShapeSettings::ShapeResult BuildRootCapsuleShape(const CollisionProfile& profile,
+                                                                     float scale,
+                                                                     std::vector<CollisionShapeDesc::Type>& outTypes,
+                                                                     std::string& outError)
+        {
+            const float safeScale = std::max(0.05f, scale);
+            const float baseHh = (profile.hasWholeBody && profile.wholeBodyHalfHeight > 1e-3f) ? profile.wholeBodyHalfHeight : 0.55f;
+            const float baseR = (profile.hasWholeBody && profile.wholeBodyRadius > 1e-3f) ? profile.wholeBodyRadius : 0.30f;
+            const float hh = baseHh * safeScale;
+            const float r = baseR * safeScale;
+            // Offset upward by (halfHeight + radius) so body world position stays at feet origin (y = 0)
+            // and charFootY step-up checks remain accurate.
+            JPH::RefConst<JPH::Shape> capsule = new JPH::CapsuleShape(hh, r);
+            JPH::RotatedTranslatedShapeSettings rtSettings(JPH::Vec3(0.0f, hh + r, 0.0f), JPH::Quat::sIdentity(), capsule);
+            JPH::ShapeSettings::ShapeResult result = rtSettings.Create();
+            if (result.HasError())
+            {
+                outError = fmt::format("'{}': root capsule shape: {}", profile.path, result.GetError().c_str());
+                return result;
+            }
+            outTypes = {CollisionShapeDesc::Type::Capsule};
+            return result;
+        }
+
+        bool AddBodyImpl(uint32_t slot,
+                         const CollisionProfile& profile,
+                         CollisionBodyKind kind,
+                         const glm::vec3& position,
+                         float scale,
+                         std::string& outError)
         {
             if (!initialized || slot >= slots.size())
             {
@@ -341,33 +406,14 @@ namespace RAnimation
                 return false;
             }
 
-            JPH::MutableCompoundShapeSettings settings;
+            const float safeScale = std::max(0.05f, scale);
             std::vector<CollisionShapeDesc::Type> types;
-            for (const CollisionShapeDesc& d : profile.shapes)
+            JPH::ShapeSettings::ShapeResult result =
+                    kind == CollisionBodyKind::RootCapsule
+                            ? BuildRootCapsuleShape(profile, safeScale, types, outError)
+                            : BuildCompoundShape(profile, types, outError);
+            if (!result.IsValid() || result.HasError())
             {
-                if (d.nodeIndex < 0)
-                {
-                    continue;
-                }
-                if (types.size() >= kMaxShapesPerBody)
-                {
-                    outError = fmt::format("'{}': more than {} shapes per body", profile.path, kMaxShapesPerBody);
-                    return false;
-                }
-                // Sub-shape poses are rewritten every frame by SetBodyPose; start at the profile's bone-local
-                // pose so a body that is never posed still has a sane layout.
-                settings.AddShape(ToJph(d.center), ToJph(d.rotation), MakeShape(d).GetPtr());
-                types.push_back(d.type);
-            }
-            if (types.empty())
-            {
-                outError = fmt::format("'{}': no resolvable shapes", profile.path);
-                return false;
-            }
-            JPH::ShapeSettings::ShapeResult result = settings.Create();
-            if (result.HasError())
-            {
-                outError = fmt::format("'{}': compound shape: {}", profile.path, result.GetError().c_str());
                 return false;
             }
 
@@ -388,11 +434,61 @@ namespace RAnimation
             Slot& s = slots[slot];
             s.used = true;
             s.body = body->GetID();
+            s.kind = kind;
+            s.rootCapsuleScale = safeScale;
             s.shapeCount = static_cast<uint32_t>(types.size());
             s.shapeTypes = std::move(types);
             accum[slot].Reset();
             ++bodyCount;
             return true;
+        }
+
+        bool SetBodyKindImpl(uint32_t slot,
+                             const CollisionProfile& profile,
+                             CollisionBodyKind kind,
+                             float scale,
+                             std::string& outError)
+        {
+            if (!initialized || slot >= slots.size() || !slots[slot].used)
+            {
+                outError = fmt::format("slot {} has no active body", slot);
+                return false;
+            }
+            const float safeScale = std::max(0.05f, scale);
+            Slot& s = slots[slot];
+            if (s.kind == kind &&
+                (kind != CollisionBodyKind::RootCapsule || std::abs(s.rootCapsuleScale - safeScale) <= 1e-4f))
+            {
+                return true;
+            }
+            std::vector<CollisionShapeDesc::Type> types;
+            JPH::ShapeSettings::ShapeResult result =
+                    kind == CollisionBodyKind::RootCapsule
+                            ? BuildRootCapsuleShape(profile, safeScale, types, outError)
+                            : BuildCompoundShape(profile, types, outError);
+            if (!result.IsValid() || result.HasError())
+            {
+                return false;
+            }
+            JPH::BodyInterface& bi = physics->GetBodyInterface();
+            bi.SetShape(s.body, result.Get(), false, JPH::EActivation::Activate);
+            s.kind = kind;
+            s.rootCapsuleScale = safeScale;
+            s.shapeCount = static_cast<uint32_t>(types.size());
+            s.shapeTypes = std::move(types);
+            return true;
+        }
+
+        void SetBodyRootPositionImpl(uint32_t slot, const glm::vec3& bodyPosition)
+        {
+            if (!initialized || slot >= slots.size() || !slots[slot].used)
+            {
+                return;
+            }
+            const auto t0 = std::chrono::steady_clock::now();
+            JPH::BodyInterface& bi = physics->GetBodyInterface();
+            bi.SetPositionAndRotation(slots[slot].body, ToJph(bodyPosition), JPH::Quat::sIdentity(), JPH::EActivation::Activate);
+            timing.writeUs += MicrosSince(t0);
         }
 
         void RemoveBodyImpl(uint32_t slot)
@@ -416,8 +512,13 @@ namespace RAnimation
             {
                 return;
             }
-            const auto t0 = std::chrono::steady_clock::now();
             Slot& s = slots[slot];
+            if (s.kind != CollisionBodyKind::PerBone)
+            {
+                SetBodyRootPositionImpl(slot, bodyPosition);
+                return;
+            }
+            const auto t0 = std::chrono::steady_clock::now();
             const uint32_t n = std::min<uint32_t>(s.shapeCount, static_cast<uint32_t>(poses.size()));
             scratchPositions.resize(n);
             scratchRotations.resize(n);
@@ -739,11 +840,22 @@ namespace RAnimation
             {
                 return;
             }
-            JPH::SubShapeID remainder;
-            const uint32_t shape1 =
-                    static1 ? 0u : static_cast<const JPH::CompoundShape*>(body1.GetShape())->GetSubShapeIndexFromID(manifold.mSubShapeID1, remainder);
-            const uint32_t shape2 =
-                    static2 ? 0u : static_cast<const JPH::CompoundShape*>(body2.GetShape())->GetSubShapeIndexFromID(manifold.mSubShapeID2, remainder);
+            auto subShapeIndexOf = [](const JPH::Body& body, const JPH::SubShapeID& subId, bool isStatic) -> uint32_t
+            {
+                if (isStatic)
+                {
+                    return 0u;
+                }
+                const JPH::Shape* shape = body.GetShape();
+                if (shape != nullptr && shape->GetType() == JPH::EShapeType::Compound)
+                {
+                    JPH::SubShapeID remainder;
+                    return static_cast<const JPH::CompoundShape*>(shape)->GetSubShapeIndexFromID(subId, remainder);
+                }
+                return 0u;
+            };
+            const uint32_t shape1 = subShapeIndexOf(body1, manifold.mSubShapeID1, static1);
+            const uint32_t shape2 = subShapeIndexOf(body2, manifold.mSubShapeID2, static2);
 
             // mWorldSpaceNormal points from body 1 to body 2: moving body 2 by normal * depth separates them.
             const glm::vec3 n = ToGlm(manifold.mWorldSpaceNormal);
@@ -879,7 +991,28 @@ namespace RAnimation
 
     bool CollisionWorld::AddBody(uint32_t slot, const CollisionProfile& profile, const glm::vec3& position, std::string& outError)
     {
-        return mImpl->AddBodyImpl(slot, profile, position, outError);
+        return mImpl->AddBodyImpl(slot, profile, CollisionBodyKind::PerBone, position, 1.0f, outError);
+    }
+    bool CollisionWorld::AddBody(uint32_t slot,
+                                 const CollisionProfile& profile,
+                                 CollisionBodyKind kind,
+                                 const glm::vec3& position,
+                                 std::string& outError,
+                                 float scale)
+    {
+        return mImpl->AddBodyImpl(slot, profile, kind, position, scale, outError);
+    }
+    bool CollisionWorld::SetBodyKind(uint32_t slot,
+                                     const CollisionProfile& profile,
+                                     CollisionBodyKind kind,
+                                     std::string& outError,
+                                     float scale)
+    {
+        return mImpl->SetBodyKindImpl(slot, profile, kind, scale, outError);
+    }
+    CollisionBodyKind CollisionWorld::BodyKind(uint32_t slot) const
+    {
+        return HasBody(slot) ? mImpl->slots[slot].kind : CollisionBodyKind::PerBone;
     }
     void CollisionWorld::RemoveBody(uint32_t slot) { mImpl->RemoveBodyImpl(slot); }
     bool CollisionWorld::SetStaticBoxes(std::span<const StaticBoxDesc> boxes, std::string& outError)
@@ -929,6 +1062,10 @@ namespace RAnimation
     void CollisionWorld::SetBodyPose(uint32_t slot, const glm::vec3& bodyPosition, std::span<const CollisionShapePose> worldShapePoses)
     {
         mImpl->SetBodyPoseImpl(slot, bodyPosition, worldShapePoses);
+    }
+    void CollisionWorld::SetBodyRootPosition(uint32_t slot, const glm::vec3& bodyPosition)
+    {
+        mImpl->SetBodyRootPositionImpl(slot, bodyPosition);
     }
     void CollisionWorld::Step(float deltaTime) { mImpl->StepImpl(deltaTime); }
     std::span<const CollisionPush> CollisionWorld::Resolve() { return mImpl->ResolveImpl(); }

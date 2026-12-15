@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 #include <unordered_map>
+#include <unordered_set>
 
 #include <fmt/base.h>
 #include <fmt/color.h>
@@ -262,7 +263,9 @@ namespace RAnimation
         mAnimatedGroups.clear();
         context.sceneFrame->animatedDispatches = &mAnimatedDispatches;
         context.sceneFrame->animatedGroups = &mAnimatedGroups;
-        context.sceneFrame->uploadedBoneOffsetMatrixCount = 0;
+        context.sceneFrame->allocatedBoneMatrixCount = 0;
+        context.sceneFrame->drawOrderInstances.clear();
+        context.sceneFrame->selectedPickID = 0;
     }
 
     void HybridEvalComputePass::Upload(FrameContext& context)
@@ -279,6 +282,7 @@ namespace RAnimation
         mAnimatedDispatches.clear();
         mAnimatedGroups.clear();
         mTrsCursor = 0;
+        mBoneMatrixCursor = 0;
 
         RRenderData& rd = context.renderData;
         HybridEvalStats& stats = rd.rdHybridStats;
@@ -292,7 +296,14 @@ namespace RAnimation
         const RenderResourceBudget& budget = rd.rdResourceBudget;
         const int phases = std::max(1, scene.miTrackPhases);
 
+        context.sceneFrame->drawOrderInstances.clear();
+        context.sceneFrame->selectedPickID = 0;
+        scene.miTierStats.activeTracks = 0;
+        scene.miTierStats.totalPossibleTracks = 0;
+
         mUploadTimer.Start();
+
+        uint32_t runningPickBase = 0;
 
         for (const auto& modelType : scene.miModelInstancesPerModel)
         {
@@ -301,7 +312,7 @@ namespace RAnimation
                 continue;
             }
             std::shared_ptr<Model> model = modelType.second.front()->GetModel();
-            if (!model->HasAnimations() || model->GetBoneList().empty())
+            if (!model->HasAnimations() || model->GetBoneList().empty() || scene.IsStaticLayerModel(model.get()))
             {
                 continue;
             }
@@ -310,15 +321,20 @@ namespace RAnimation
             const auto& bones = model->GetBoneList();
             const uint32_t nodeCount = static_cast<uint32_t>(nodes.size());
             const uint32_t boneCount = static_cast<uint32_t>(bones.size());
-            const uint32_t instanceCount = static_cast<uint32_t>(modelType.second.size());
             const uint32_t clipCount = static_cast<uint32_t>(model->GetAnimClips().size());
             if (nodeCount == 0 || clipCount == 0)
             {
                 continue;
             }
 
-            // Local skeleton tables (node order == Model::GetNodeList()).
+            // Decision 7c: upload per-model static skeleton tables ONCE per model instead of per instance.
+            const uint32_t nodeParentOffset = static_cast<uint32_t>(mNodeParentIndices.size());
+            const uint32_t boneTableOffset = static_cast<uint32_t>(mBoneNodeIndices.size());
             const std::vector<int32_t>& localParent = model->GetNodeParentIndices();
+            for (uint32_t n = 0; n < nodeCount; ++n)
+            {
+                mNodeParentIndices.emplace_back(n < localParent.size() ? localParent[n] : -1);
+            }
             std::vector<uint32_t> localBoneNode(boneCount, 0);
             std::vector<glm::mat4> localBoneOffset(boneCount, glm::mat4(1.0f));
             for (const auto& bone : bones)
@@ -335,107 +351,68 @@ namespace RAnimation
                 localBoneNode[boneId] = static_cast<uint32_t>(nodeIndex);
                 localBoneOffset[boneId] = bone->GetOffsetMatrix();
             }
-
-            const EvalMode mode = AnimationSystem::EffectiveMode(*model, scene.miEvalMode);
-            const bool isTracks = mode == EvalMode::Tracks;
-            const uint32_t evalUnits = isTracks ? clipCount * static_cast<uint32_t>(phases) : instanceCount;
-
-            AnimatedGroup group = {};
-            group.gpu.nodeTransformOffset = mTrsCursor;
-            group.gpu.boneMatrixOffset = static_cast<uint32_t>(mBoneOffsetMatrices.size());
-            group.gpu.modelRootOffset = static_cast<uint32_t>(mModelRootMatrices.size());
-            group.gpu.numberOfNodes = nodeCount;
-            group.gpu.numberOfBones = boneCount;
-            group.gpu.instanceCount = evalUnits;
-            group.workBase = static_cast<uint32_t>(mWorks.size());
-            group.workCount = evalUnits;
-            group.drawInstanceCount = instanceCount;
-            group.crowdInstanceBase = static_cast<uint32_t>(mCrowdInstances.size());
-            group.mode = mode;
-            group.isTracks = isTracks;
-            group.model = model.get();
-
-            for (uint32_t u = 0; u < evalUnits; ++u)
+            for (uint32_t b = 0; b < boneCount; ++b)
             {
-                const uint32_t outputBase = group.gpu.nodeTransformOffset + u * nodeCount;
+                mBoneNodeIndices.emplace_back(localBoneNode[b]);
+                mBoneOffsetMatrices.emplace_back(localBoneOffset[b]);
+            }
 
-                // Skeleton tables live in the TRS matrix index space (outputBase + local).
-                for (uint32_t n = 0; n < nodeCount; ++n)
+            // Partition this model's instances into per-instance (A + B) vs sparse C-tier tracks.
+            std::vector<std::shared_ptr<ModelInstance>> perInstList;
+            std::vector<std::shared_ptr<ModelInstance>> tracksList;
+            perInstList.reserve(modelType.second.size());
+            for (const std::shared_ptr<ModelInstance>& instance : modelType.second)
+            {
+                if (!instance)
                 {
-                    const int32_t p = n < localParent.size() ? localParent[n] : -1;
-                    mNodeParentIndices.emplace_back(p >= 0 ? static_cast<int32_t>(outputBase + static_cast<uint32_t>(p)) : -1);
+                    continue;
                 }
-                for (uint32_t b = 0; b < boneCount; ++b)
+                if (instance->GetEffectiveEvalMode() == EvalMode::Tracks)
                 {
-                    mBoneNodeIndices.emplace_back(outputBase + localBoneNode[b]);
-                    mBoneOffsetMatrices.emplace_back(localBoneOffset[b]);
-                }
-
-                HybridWork work = {};
-                work.firstTerm = static_cast<uint32_t>(mTerms.size());
-                work.outputBase = outputBase;
-
-                if (isTracks)
-                {
-                    const uint32_t clip = u / static_cast<uint32_t>(phases);
-                    const int bucket = static_cast<int>(u % static_cast<uint32_t>(phases));
-                    const float timeSec = AnimationSystem::TrackClipTimeSec(*model->GetAnimClips()[clip], bucket, phases, scene.miTrackGlobalTimeSec);
-                    mModelRootMatrices.emplace_back(glm::mat4(1.0f)); // tracks are evaluated in model space
-                    mTerms.push_back({clip, timeSec, 1.0f, 0u});
+                    tracksList.push_back(instance);
                 }
                 else
                 {
-                    const std::shared_ptr<ModelInstance>& instance = modelType.second[u];
+                    perInstList.push_back(instance);
+                }
+            }
+
+            // ---- Subgroup 1: Per-instance (A CPU-authoritative 1-slot + B GPU HybridEvaluator) ----
+            if (!perInstList.empty())
+            {
+                const uint32_t evalUnits = static_cast<uint32_t>(perInstList.size());
+                AnimatedGroup group = {};
+                group.gpu.nodeTransformOffset = mTrsCursor;
+                group.gpu.boneMatrixOffset = mBoneMatrixCursor;
+                group.gpu.modelRootOffset = static_cast<uint32_t>(mModelRootMatrices.size());
+                group.gpu.numberOfNodes = nodeCount;
+                group.gpu.numberOfBones = boneCount;
+                group.gpu.instanceCount = evalUnits;
+                group.gpu.nodeParentOffset = nodeParentOffset;
+                group.gpu.boneTableOffset = boneTableOffset;
+                group.workBase = static_cast<uint32_t>(mWorks.size());
+                group.workCount = evalUnits;
+                group.drawInstanceCount = evalUnits;
+                group.crowdInstanceBase = static_cast<uint32_t>(mCrowdInstances.size());
+                group.pickBase = runningPickBase;
+                group.mode = EvalMode::PerNpc;
+                group.isTracks = false;
+                group.model = model.get();
+                group.instances = perInstList;
+
+                for (uint32_t u = 0; u < evalUnits; ++u)
+                {
+                    const uint32_t outputBase = group.gpu.nodeTransformOffset + u * nodeCount;
+                    const std::shared_ptr<ModelInstance>& instance = perInstList[u];
                     mModelRootMatrices.emplace_back(instance->GetLocalTransformMatrix());
 
-                    AnimGraphInstance* graph = instance->GetGraph();
-                    const HybridWorkCpu* cpuWork = (graph != nullptr && graph->Usable()) ? &graph->Work() : nullptr;
-                    if (cpuWork != nullptr && !cpuWork->terms.empty() && cpuWork->nodeCount == nodeCount)
+                    HybridWork work = {};
+                    work.firstTerm = static_cast<uint32_t>(mTerms.size());
+                    work.outputBase = outputBase;
+
+                    if (instance->IsCpuAuthoritative())
                     {
-                        // Slots first (absolute node bases), then the terms that reference them.
-                        std::vector<uint32_t> slotBase(cpuWork->slotCount, 0);
-                        for (uint32_t s = 0; s < cpuWork->slotCount; ++s)
-                        {
-                            slotBase[s] = static_cast<uint32_t>(mSlotData.size());
-                            for (uint32_t n = 0; n < nodeCount; ++n)
-                            {
-                                mSlotData.emplace_back(PackTransform(cpuWork->slotData[static_cast<size_t>(s) * nodeCount + n]));
-                            }
-                        }
-                        // Mask rows next (absolute float offsets), referenced by the terms below.
-                        std::vector<uint32_t> maskBase(cpuWork->maskRowCount, 0);
-                        for (uint32_t r = 0; r < cpuWork->maskRowCount; ++r)
-                        {
-                            maskBase[r] = static_cast<uint32_t>(mMaskRows.size());
-                            const size_t src = static_cast<size_t>(r) * nodeCount;
-                            mMaskRows.insert(mMaskRows.end(),
-                                             cpuWork->maskRows.begin() + static_cast<std::ptrdiff_t>(src),
-                                             cpuWork->maskRows.begin() + static_cast<std::ptrdiff_t>(src + nodeCount));
-                        }
-                        for (const HybridTermCpu& t : cpuWork->terms)
-                        {
-                            HybridTerm term = {};
-                            if (t.maskRow >= 0 && static_cast<uint32_t>(t.maskRow) < cpuWork->maskRowCount)
-                            {
-                                term.maskRow = maskBase[static_cast<size_t>(t.maskRow)] + 1u;
-                            }
-                            if (t.bSlot)
-                            {
-                                const uint32_t local = std::min<uint32_t>(t.index, cpuWork->slotCount > 0 ? cpuWork->slotCount - 1 : 0);
-                                term.kindAndIndex = kHybridTermSlotBit | slotBase[local];
-                            }
-                            else
-                            {
-                                term.kindAndIndex = std::min(t.index, clipCount - 1) & kHybridTermIndexMask;
-                                term.timeSec = t.timeSec;
-                            }
-                            term.weight = t.weight;
-                            mTerms.push_back(term);
-                        }
-                    }
-                    else
-                    {
-                        // No usable graph: upload whatever CPU pose the instance can provide as one slot.
+                        // CPU-authoritative (tier A): upload the single authoritative mCpuPose as 1 slot.
                         const std::vector<Transform>& pose = instance->EnsureCpuPose();
                         const uint32_t base = static_cast<uint32_t>(mSlotData.size());
                         for (uint32_t n = 0; n < nodeCount; ++n)
@@ -444,28 +421,178 @@ namespace RAnimation
                         }
                         mTerms.push_back({kHybridTermSlotBit | base, 0.0f, 1.0f, 0u});
                     }
+                    else
+                    {
+                        // GPU-authoritative (tier B): pack HybridWorkCpu terms, seam slots, and mask rows.
+                        AnimGraphInstance* graph = instance->GetGraph();
+                        const HybridWorkCpu* cpuWork = (graph != nullptr && graph->Usable()) ? &graph->Work() : nullptr;
+                        if (cpuWork != nullptr && !cpuWork->terms.empty() && cpuWork->nodeCount == nodeCount)
+                        {
+                            std::vector<uint32_t> slotBase(cpuWork->slotCount, 0);
+                            for (uint32_t s = 0; s < cpuWork->slotCount; ++s)
+                            {
+                                slotBase[s] = static_cast<uint32_t>(mSlotData.size());
+                                for (uint32_t n = 0; n < nodeCount; ++n)
+                                {
+                                    mSlotData.emplace_back(PackTransform(cpuWork->slotData[static_cast<size_t>(s) * nodeCount + n]));
+                                }
+                            }
+                            std::vector<uint32_t> maskBase(cpuWork->maskRowCount, 0);
+                            for (uint32_t r = 0; r < cpuWork->maskRowCount; ++r)
+                            {
+                                maskBase[r] = static_cast<uint32_t>(mMaskRows.size());
+                                const size_t src = static_cast<size_t>(r) * nodeCount;
+                                mMaskRows.insert(mMaskRows.end(),
+                                                 cpuWork->maskRows.begin() + static_cast<std::ptrdiff_t>(src),
+                                                 cpuWork->maskRows.begin() + static_cast<std::ptrdiff_t>(src + nodeCount));
+                            }
+                            for (const HybridTermCpu& t : cpuWork->terms)
+                            {
+                                HybridTerm term = {};
+                                if (t.maskRow >= 0 && static_cast<uint32_t>(t.maskRow) < cpuWork->maskRowCount)
+                                {
+                                    term.maskRow = maskBase[static_cast<size_t>(t.maskRow)] + 1u;
+                                }
+                                if (t.bSlot)
+                                {
+                                    const uint32_t local = std::min<uint32_t>(t.index, cpuWork->slotCount > 0 ? cpuWork->slotCount - 1 : 0);
+                                    term.kindAndIndex = kHybridTermSlotBit | slotBase[local];
+                                }
+                                else
+                                {
+                                    term.kindAndIndex = std::min(t.index, clipCount - 1) & kHybridTermIndexMask;
+                                    term.timeSec = t.timeSec;
+                                }
+                                term.weight = t.weight;
+                                mTerms.push_back(term);
+                            }
+                        }
+                        else
+                        {
+                            // Fallback on broken graph: bind pose slot without tripping CPU-pose guardrail.
+                            const uint32_t base = static_cast<uint32_t>(mSlotData.size());
+                            const auto& bind = model->GetBindPose();
+                            for (uint32_t n = 0; n < nodeCount; ++n)
+                            {
+                                mSlotData.emplace_back(PackTransform(n < bind.size() ? bind[n] : Transform{}));
+                            }
+                            mTerms.push_back({kHybridTermSlotBit | base, 0.0f, 1.0f, 0u});
+                        }
+                    }
+
+                    work.termCount = static_cast<uint32_t>(mTerms.size()) - work.firstTerm;
+                    mWorks.emplace_back(work);
                 }
 
-                work.termCount = static_cast<uint32_t>(mTerms.size()) - work.firstTerm;
-                mWorks.emplace_back(work);
+                for (const std::shared_ptr<ModelInstance>& inst : perInstList)
+                {
+                    context.sceneFrame->drawOrderInstances.emplace_back(inst);
+                }
+                runningPickBase += evalUnits;
+                mTrsCursor += evalUnits * nodeCount;
+                mBoneMatrixCursor += evalUnits * boneCount;
+                mAnimatedDispatches.emplace_back(group.gpu);
+                mAnimatedGroups.emplace_back(std::move(group));
             }
 
-            if (isTracks)
+            // ---- Subgroup 2: Sparse C-tier Tracks (only referenced (clip, bucket) tracks allocated) ----
+            if (!tracksList.empty())
             {
-                for (const std::shared_ptr<ModelInstance>& instance : modelType.second)
+                std::unordered_map<uint32_t, uint32_t> sparseMap;
+                std::vector<std::pair<uint32_t, int>> activeTrackList; // (clip, bucket)
+                const uint32_t crowdBase = static_cast<uint32_t>(mCrowdInstances.size());
+
+                for (const std::shared_ptr<ModelInstance>& instance : tracksList)
                 {
-                    const InstanceSettings settings = instance->GetInstanceSettings();
+                    const uint32_t clip = std::min<uint32_t>(instance->GetEffectiveTrackClip(), clipCount - 1);
+                    const int bucket = AnimationSystem::TrackBucket(instance->GetEffectiveTrackPhase(), phases);
+                    const uint32_t rawKey = clip * static_cast<uint32_t>(phases) + static_cast<uint32_t>(bucket);
+
+                    uint32_t denseTrack = 0;
+                    auto it = sparseMap.find(rawKey);
+                    if (it == sparseMap.end())
+                    {
+                        denseTrack = static_cast<uint32_t>(activeTrackList.size());
+                        sparseMap.emplace(rawKey, denseTrack);
+                        activeTrackList.emplace_back(clip, bucket);
+                    }
+                    else
+                    {
+                        denseTrack = it->second;
+                    }
+
                     CrowdInstanceData crowd = {};
                     crowd.world = instance->GetLocalTransformMatrix();
-                    const uint32_t clip = std::min<uint32_t>(settings.mAnimClipNr, clipCount - 1);
-                    crowd.trackIndex = clip * static_cast<uint32_t>(phases) + static_cast<uint32_t>(AnimationSystem::TrackBucket(settings.mAnimPhase, phases));
+                    crowd.trackIndex = denseTrack;
                     mCrowdInstances.emplace_back(crowd);
                 }
-            }
 
-            mTrsCursor += evalUnits * nodeCount;
-            mAnimatedDispatches.emplace_back(group.gpu);
-            mAnimatedGroups.emplace_back(group);
+                const uint32_t activeTracks = static_cast<uint32_t>(activeTrackList.size());
+                scene.miTierStats.activeTracks += activeTracks;
+                scene.miTierStats.totalPossibleTracks += clipCount * static_cast<uint32_t>(phases);
+
+                AnimatedGroup group = {};
+                group.gpu.nodeTransformOffset = mTrsCursor;
+                group.gpu.boneMatrixOffset = mBoneMatrixCursor;
+                group.gpu.modelRootOffset = static_cast<uint32_t>(mModelRootMatrices.size());
+                group.gpu.numberOfNodes = nodeCount;
+                group.gpu.numberOfBones = boneCount;
+                group.gpu.instanceCount = activeTracks;
+                group.gpu.nodeParentOffset = nodeParentOffset;
+                group.gpu.boneTableOffset = boneTableOffset;
+                group.workBase = static_cast<uint32_t>(mWorks.size());
+                group.workCount = activeTracks;
+                group.drawInstanceCount = static_cast<uint32_t>(tracksList.size());
+                group.crowdInstanceBase = crowdBase;
+                group.pickBase = runningPickBase;
+                group.mode = EvalMode::Tracks;
+                group.isTracks = true;
+                group.model = model.get();
+                group.instances = tracksList;
+                group.sparseTrackMap = std::move(sparseMap);
+
+                for (uint32_t u = 0; u < activeTracks; ++u)
+                {
+                    const uint32_t outputBase = group.gpu.nodeTransformOffset + u * nodeCount;
+                    const uint32_t clip = activeTrackList[u].first;
+                    const int bucket = activeTrackList[u].second;
+                    const float timeSec = AnimationSystem::TrackClipTimeSec(
+                            *model->GetAnimClips()[clip], bucket, phases, scene.miTrackGlobalTimeSec);
+
+                    mModelRootMatrices.emplace_back(glm::mat4(1.0f)); // tracks are evaluated in model space
+                    HybridWork work = {};
+                    work.firstTerm = static_cast<uint32_t>(mTerms.size());
+                    work.outputBase = outputBase;
+                    mTerms.push_back({clip, timeSec, 1.0f, 0u});
+                    work.termCount = 1u;
+                    mWorks.emplace_back(work);
+                }
+
+                for (const std::shared_ptr<ModelInstance>& inst : tracksList)
+                {
+                    context.sceneFrame->drawOrderInstances.emplace_back(inst);
+                }
+                runningPickBase += static_cast<uint32_t>(tracksList.size());
+                mTrsCursor += activeTracks * nodeCount;
+                mBoneMatrixCursor += activeTracks * boneCount;
+                mAnimatedDispatches.emplace_back(group.gpu);
+                mAnimatedGroups.emplace_back(std::move(group));
+            }
+        }
+
+        // Resolve selectedPickID against the exact character draw order packed above.
+        const int selectedIndex = scene.miSelectedInstance;
+        if (selectedIndex >= 0 && selectedIndex < static_cast<int>(scene.miModelInstances.size()))
+        {
+            const std::shared_ptr<ModelInstance>& selected = scene.miModelInstances[static_cast<size_t>(selectedIndex)];
+            for (size_t i = 0; i < context.sceneFrame->drawOrderInstances.size(); ++i)
+            {
+                if (context.sceneFrame->drawOrderInstances[i] == selected)
+                {
+                    context.sceneFrame->selectedPickID = static_cast<uint32_t>(i) + 1u;
+                    break;
+                }
+            }
         }
 
         // ---- capacity (safety net; the UI caps spawning well below this) -----------------------------
@@ -473,7 +600,8 @@ namespace RAnimation
         const uint64_t maxBones = budget.GetMaxBoneMatrices();
         const uint64_t maxWorld = budget.maxWorldMatrices;
         const uint64_t maxTerms = maxWorld * kMaxTermsPerWork;
-        if (mTrsCursor > maxNodes || mSlotData.size() > maxNodes || mMaskRows.size() > maxNodes || mNodeParentIndices.size() > maxNodes ||
+        if (mTrsCursor > maxNodes || mSlotData.size() > maxNodes || mMaskRows.size() > maxNodes ||
+            mNodeParentIndices.size() > maxNodes || mBoneMatrixCursor > maxBones ||
             mBoneOffsetMatrices.size() > maxBones || mBoneNodeIndices.size() > maxBones ||
             mModelRootMatrices.size() > maxWorld || mWorks.size() > maxWorld || mTerms.size() > maxTerms ||
             mCrowdInstances.size() > maxWorld)
@@ -481,7 +609,7 @@ namespace RAnimation
             fmt::print(stderr,
                        fg(fmt::color::red),
                        "HybridEvalComputePass::Upload error: capacity exceeded (trs={}/{}, slots={}/{}, masks={}/{}, bones={}/{}, works={}/{}, terms={}/{}, crowd={}/{})\n",
-                       mTrsCursor, maxNodes, mSlotData.size(), maxNodes, mMaskRows.size(), maxNodes, mBoneOffsetMatrices.size(), maxBones,
+                       mTrsCursor, maxNodes, mSlotData.size(), maxNodes, mMaskRows.size(), maxNodes, mBoneMatrixCursor, maxBones,
                        mWorks.size(), maxWorld, mTerms.size(), maxTerms, mCrowdInstances.size(), maxWorld);
             rd.rdUploadToUBOTime += mUploadTimer.Stop();
             publishEmpty(context);
@@ -517,7 +645,7 @@ namespace RAnimation
         // ---- publish ---------------------------------------------------------------------------------
         context.sceneFrame->animatedDispatches = &mAnimatedDispatches;
         context.sceneFrame->animatedGroups = &mAnimatedGroups;
-        context.sceneFrame->uploadedBoneOffsetMatrixCount = mBoneOffsetMatrices.size();
+        context.sceneFrame->allocatedBoneMatrixCount = mBoneMatrixCursor;
 
         const size_t slotBytes = mSlotData.size() * sizeof(RNodeTransformData);
         const size_t tableBytes = mNodeParentIndices.size() * sizeof(int32_t) + mBoneNodeIndices.size() * sizeof(uint32_t) +
@@ -529,15 +657,16 @@ namespace RAnimation
         stats.uploadBytes = slotBytes + tableBytes + mWorks.size() * sizeof(HybridWork) + mTerms.size() * sizeof(HybridTerm) +
                             mMaskRows.size() * sizeof(float) + mCrowdInstances.size() * sizeof(CrowdInstanceData);
         stats.crowdInstances = static_cast<uint32_t>(mCrowdInstances.size());
+        std::unordered_set<const Model*> countedTrsModels;
         for (const AnimatedGroup& g : mAnimatedGroups)
         {
-            if (g.model != nullptr && g.model->IsTrsTexReady())
+            if (g.model != nullptr && g.model->IsTrsTexReady() && countedTrsModels.insert(g.model).second)
             {
                 stats.trsTextureBytes += g.model->GetTrsTexCpu().TexelBytes();
             }
         }
         rd.rdResourceBudgetUsage.animatedInstances = mModelRootMatrices.size();
-        rd.rdResourceBudgetUsage.boneMatrices = mBoneOffsetMatrices.size();
+        rd.rdResourceBudgetUsage.boneMatrices = mBoneMatrixCursor;
         rd.rdResourceBudgetUsage.nodeTransforms = std::max<size_t>(mTrsCursor, mSlotData.size());
         rd.rdResourceBudgetUsage.uploadBytes += stats.uploadBytes;
     }
@@ -565,31 +694,15 @@ namespace RAnimation
             }
             context.NRI.CmdSetDescriptorSet(context.commandBuffer, {1, set1, nri::BindPoint::COMPUTE});
 
+            // Decision 4A: always issue one batched Dispatch(workCount, 1, 1) per subgroup (no per-character loop).
             PushConstants push = {};
+            push.workBase = group.workBase;
             push.nodeCount = group.gpu.numberOfNodes;
             push.flags = interpolate ? kFlagInterpolate : 0u;
-
-            if (group.mode == EvalMode::PerCharacter)
-            {
-                // Tier A: one dispatch per character (the per-draw overhead this tier exists to show).
-                for (uint32_t i = 0; i < group.workCount; ++i)
-                {
-                    push.workBase = group.workBase + i;
-                    context.NRI.CmdSetRootConstants(context.commandBuffer, {0, &push, sizeof(push), 0, nri::BindPoint::COMPUTE});
-                    context.NRI.CmdDispatch(context.commandBuffer, {1, 1, 1});
-                    ++stats.dispatches;
-                    ++stats.threadGroups;
-                }
-            }
-            else
-            {
-                // CPU / B: one dispatch per model, group = instance. C: group = track.
-                push.workBase = group.workBase;
-                context.NRI.CmdSetRootConstants(context.commandBuffer, {0, &push, sizeof(push), 0, nri::BindPoint::COMPUTE});
-                context.NRI.CmdDispatch(context.commandBuffer, {group.workCount, 1, 1});
-                ++stats.dispatches;
-                stats.threadGroups += group.workCount;
-            }
+            context.NRI.CmdSetRootConstants(context.commandBuffer, {0, &push, sizeof(push), 0, nri::BindPoint::COMPUTE});
+            context.NRI.CmdDispatch(context.commandBuffer, {group.workCount, 1, 1});
+            ++stats.dispatches;
+            stats.threadGroups += group.workCount;
         }
     }
 

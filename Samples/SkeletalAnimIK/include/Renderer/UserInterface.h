@@ -63,17 +63,28 @@ namespace RAnimation
         void Cleanup(RRenderData& renderData);
 
     private:
-        // Builds the top menu bar (Edit menu: undo/redo + mode toggle) and processes editor hotkeys.
+        // Builds the top menu bar (File / Edit / Window) and processes editor + camera/follow hotkeys.
         void drawMenuBarAndHotkeys(RRenderData& renderData, SceneEditor& sceneEditor);
+        void handleCameraAndFollowHotkeys(RRenderData& renderData, SceneEditor& sceneEditor);
+        bool followTarget(RRenderData& renderData,
+                          ModelAndInstanceData& modInstData,
+                          int targetIndex,
+                          CameraType camType);
+        void toggleFollowSelected(RRenderData& renderData, ModelAndInstanceData& modInstData);
+        void exitFollow(RRenderData& renderData, ModelAndInstanceData& modInstData);
 
-        // "Agent" header: the selected instance's agent (brain, schedule, feedback, possession), checkpoints.
-        void drawCharacterPanel(ModelAndInstanceData& modInstData);
-        // Instances panel: the selected instance's agent config (tree, tick rate, perception), undoable.
+        // Independent dockable inspector for the selected character (tier/collision status + overrides,
+        // transform, animation, agent state, and Follow/Possess actions; zero logs).
+        void drawCharacterInspector(RRenderData& renderData, SceneEditor& sceneEditor);
+
+        // Global agent summary & checkpoint save/load (inside Control, collapsed by default; zero logs).
+        void drawGlobalAgentPanel();
+        // Selected character's undoable AgentConfig editor (used inside Character Inspector).
         void drawAgentConfig(SceneEditor& sceneEditor, const std::shared_ptr<ModelInstance>& instance);
         // Edit -> View is refused while the behaviour tree editor has unsaved / invalid changes (D17).
         void requestModeToggle(SceneEditor& sceneEditor);
 
-        // "Collision (Jolt)" header: enable / push / debug toggles, thread mode + threshold, per-frame timings.
+        // "Collision (Jolt)" header: mode, toggles, thread mode + threshold, split per-frame timings.
         void drawCollisionPanel(ModelAndInstanceData& modInstData);
 
         // Helper invoked right after a slider widget: coalesces a drag into one settings-edit command.
@@ -143,10 +154,20 @@ namespace RAnimation
         CollisionSystem* mCollisionSystem = nullptr;
         std::string mCharacterStatus;
 
-        // Crowd spawn (tier C demo): N x M grid of the selected model with random clip / phase / yaw.
+        // Crowd spawn: N x M grid of the selected model with random clip / phase / yaw + optional Agent ratio.
         int mCrowdCols = 20;
         int mCrowdRows = 20;
         float mCrowdSpacing = 1.5f;
+        float mCrowdAgentRatio = 0.0f; // 0..1 fraction of spawned crowd marked as Agents (stays >= B-tier)
+
+        // Window visibility flags (toggled from the top Window menu).
+        bool mShowControlWindow = true;
+        bool mShowInspectorWindow = true;
+        int mInspectorFilter = 0; // 0=All, 1=A, 2=B, 3=C, 4=Agent, 5=Pinned
+
+        // Left-button press tracking so picking triggers on release with < 4 px drag.
+        bool mLeftPressedOnViewport = false;
+        glm::vec2 mLeftPressPos = glm::vec2(0.0f);
 
         // UI timing (moved out of the Renderer); written into RRenderData for the stats panel.
         Timer mUIGenerateTimer{};

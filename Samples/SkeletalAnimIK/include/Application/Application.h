@@ -9,6 +9,7 @@
 #include <Renderer/UserInterface.h>
 #include <Editor/SceneEditor.h>
 #include <AnimGraph/AnimationSystem.h>
+#include <AnimGraph/TierScheduler.h>
 #include <Agent/CharacterSystem.h>
 #include <Behavior/BehaviorSystem.h>
 #include <Collision/CollisionSystem.h>
@@ -64,8 +65,11 @@ namespace RAnimation
         void checkControllerFrame(int frame);
         void verifyControllerLog();
         Agent* scriptAgent();
-        // Collision stage of one frame: Sync -> UpdateBodies -> Step -> Resolve -> pushes -> debug lines.
-        void updateCollision(float deltaTime);
+        // Two-phase collision stages (decision 1A):
+        //   Phase 1 (before AnimationSystem): root sync + root pushback so world positions are final before IK.
+        //   Phase 2 (after  AnimationSystem): A-tier per-bone compound updates (zero re-eval) + debug lines.
+        void updateRootCollision(float deltaTime);
+        void updatePerBoneCollision();
         // --collision-bench: spawn N instances (spread / packed), time the collision stage single vs pool.
         void runCollisionBench();
         // --level-roundtrip: export -> re-import -> compare entity ids / agents / static layers; clone check.
@@ -124,6 +128,9 @@ namespace RAnimation
         // Renderer knows about neither; the Application is the only place they meet.
         SceneEditor mSceneEditor{};
         UserInterface mUserInterface{};
+
+        // Per-frame tier & collision policy scheduler (runs before updateAgents).
+        TierScheduler mTierScheduler{};
 
         // Explicit per-frame animation stage (graph update, CPU seams, Work records). GPU-free; the
         // renderer only packs what this produced.

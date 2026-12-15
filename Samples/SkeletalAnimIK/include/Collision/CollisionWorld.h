@@ -73,6 +73,12 @@ namespace RAnimation
         int joltThreshold = 32;   // Auto: bodies >= threshold -> thread pool (crossover from --collision-bench, 2026-11-09)
     };
 
+    enum class CollisionBodyKind : uint8_t
+    {
+        PerBone = 0,
+        RootCapsule
+    };
+
     // World-space pose of one sub shape for SetBodyPose (same order as the profile's shapes with nodeIndex >= 0).
     struct CollisionShapePose
     {
@@ -125,8 +131,22 @@ namespace RAnimation
         bool IsInitialized() const;
 
         // Bodies are addressed by caller-chosen slots in [0, maxBodies). Shapes with nodeIndex < 0 are skipped;
-        // the body keeps the remaining shapes in profile order.
+        // the body keeps the remaining shapes in profile order. `scale` scales RootCapsule dimensions.
         bool AddBody(uint32_t slot, const CollisionProfile& profile, const glm::vec3& position, std::string& outError);
+        bool AddBody(uint32_t slot,
+                     const CollisionProfile& profile,
+                     CollisionBodyKind kind,
+                     const glm::vec3& position,
+                     std::string& outError,
+                     float scale = 1.0f);
+        // Switches a live body between PerBone and RootCapsule (or rescales RootCapsule) in place
+        // (same BodyID, avoids spurious Contact End/Begin).
+        bool SetBodyKind(uint32_t slot,
+                         const CollisionProfile& profile,
+                         CollisionBodyKind kind,
+                         std::string& outError,
+                         float scale = 1.0f);
+        CollisionBodyKind BodyKind(uint32_t slot) const;
         void RemoveBody(uint32_t slot);
 
         // Static level boxes (replaces the previous set). Their contact owners are kStaticOwnerBit | index.
@@ -158,6 +178,8 @@ namespace RAnimation
         // Per frame, in this order. SetBodyPose takes world-space sub-shape poses; the body itself sits at
         // bodyPosition with identity rotation, so the compound's bounds are the exact union of the shapes'.
         void SetBodyPose(uint32_t slot, const glm::vec3& bodyPosition, std::span<const CollisionShapePose> worldShapePoses);
+        // Lightweight root-only update (RootCapsule full update, or pre-animation PerBone root translation).
+        void SetBodyRootPosition(uint32_t slot, const glm::vec3& bodyPosition);
         void Step(float deltaTime);
         std::span<const CollisionPush> Resolve();
 

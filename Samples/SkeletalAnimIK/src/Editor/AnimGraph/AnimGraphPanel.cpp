@@ -423,9 +423,10 @@ namespace RAnimation
         const bool editMode = sceneEditor.IsEditMode();
         ModelAndInstanceData& scene = sceneEditor.ModelData();
         std::shared_ptr<ModelInstance> selected;
-        if (!scene.miModelInstances.empty())
+        if (scene.miSelectedInstance >= 0 &&
+            scene.miSelectedInstance < static_cast<int>(scene.miModelInstances.size()))
         {
-            selected = scene.miModelInstances[std::clamp(scene.miSelectedInstance, 0, static_cast<int>(scene.miModelInstances.size()) - 1)];
+            selected = scene.miModelInstances[static_cast<size_t>(scene.miSelectedInstance)];
         }
         const int clipCount = selected ? static_cast<int>(selected->GetModel()->GetAnimClips().size()) : -1;
 
@@ -960,9 +961,10 @@ namespace RAnimation
 
         ModelAndInstanceData& scene = sceneEditor.ModelData();
         ModelInstance* selected = nullptr;
-        if (!scene.miModelInstances.empty())
+        if (scene.miSelectedInstance >= 0 &&
+            scene.miSelectedInstance < static_cast<int>(scene.miModelInstances.size()))
         {
-            selected = scene.miModelInstances[std::clamp(scene.miSelectedInstance, 0, static_cast<int>(scene.miModelInstances.size()) - 1)].get();
+            selected = scene.miModelInstances[static_cast<size_t>(scene.miSelectedInstance)].get();
         }
         const bool editMode = sceneEditor.IsEditMode();
         FollowModelFamily(selected != nullptr ? selected->GetModel()->GetAssetFamily() : std::string());

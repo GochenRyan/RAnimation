@@ -36,36 +36,41 @@ bool Renderer::VerifyBoneMatrices(ModelAndInstanceData& scene, int instanceIndex
     const std::shared_ptr<ModelInstance> instance = scene.miModelInstances[static_cast<size_t>(instanceIndex)];
     const std::shared_ptr<Model> model = instance->GetModel();
 
-    // Locate the instance's group and its evaluation unit (instance slot, or track in tier C).
+    // Locate the exact subgroup containing this instance (models can be split into A/B vs C subgroups).
     const AnimatedGroup* group = nullptr;
+    uint32_t unit = 0;
     for (const AnimatedGroup& g : *mSceneFrame.animatedGroups)
     {
-        if (g.model == model.get())
+        const auto it = std::find(g.instances.begin(), g.instances.end(), instance);
+        if (it != g.instances.end())
         {
             group = &g;
+            if (g.isTracks)
+            {
+                const int phases = std::max(1, scene.miTrackPhases);
+                const uint32_t clipCount = static_cast<uint32_t>(model->GetAnimClips().size());
+                const uint32_t clip = std::min<uint32_t>(instance->GetEffectiveTrackClip(), clipCount - 1);
+                const uint32_t rawKey = clip * static_cast<uint32_t>(phases) +
+                                        static_cast<uint32_t>(AnimationSystem::TrackBucket(instance->GetEffectiveTrackPhase(), phases));
+                const auto mapIt = g.sparseTrackMap.find(rawKey);
+                if (mapIt == g.sparseTrackMap.end())
+                {
+                    out.info = "sparse track key missing for tier-C instance";
+                    return false;
+                }
+                unit = mapIt->second;
+            }
+            else
+            {
+                unit = static_cast<uint32_t>(std::distance(g.instances.begin(), it));
+            }
             break;
         }
     }
     if (group == nullptr)
     {
-        out.info = "instance's model has no animated group this frame";
+        out.info = "instance not found in any animated group this frame";
         return false;
-    }
-    uint32_t unit = 0;
-    if (group->isTracks)
-    {
-        unit = static_cast<uint32_t>(AnimationSystem::TrackIndexFor(instance->GetInstanceSettings(), scene.miTrackPhases));
-    }
-    else
-    {
-        const auto& list = scene.miModelInstancesPerModel.at(model->GetModelFileName());
-        const auto it = std::find(list.begin(), list.end(), instance);
-        if (it == list.end())
-        {
-            out.info = "instance not found in its model group";
-            return false;
-        }
-        unit = static_cast<uint32_t>(std::distance(list.begin(), it));
     }
     if (unit >= group->gpu.instanceCount)
     {
@@ -181,8 +186,9 @@ bool Renderer::VerifyBoneMatrices(ModelAndInstanceData& scene, int instanceIndex
         }
     };
 
-    // 1) Reference A: the CPU pose sampled straight from the keyframes (what the CPU tier renders).
-    compare(instance->EnsureCpuPose(), out.maxPositionError, out.maxElementError);
+    // 1) Reference A: the CPU pose sampled straight from the keyframes (offline verify may inspect B/C).
+    const std::vector<Transform>& cpuRefPose = instance->EnsureCpuPose(/*allowNonCpuAuth=*/true);
+    compare(cpuRefPose, out.maxPositionError, out.maxElementError);
 
     // 2) Reference B: a CPU mirror of exactly what the kernel computed - the same Work terms, texture rows
     //    sampled with BoneTrsTexture::Sample (the HLSL SampleTrs twin) and the same weighted nlerp.
@@ -197,11 +203,19 @@ bool Renderer::VerifyBoneMatrices(ModelAndInstanceData& scene, int instanceIndex
         };
         std::vector<MirrorTerm> terms;
         const HybridWorkCpu* work = nullptr;
-        if (group->isTracks)
+        const bool cpuAuthDirect = !group->isTracks && instance->IsCpuAuthoritative();
+        if (cpuAuthDirect)
+        {
+            // Tier A uploads cpuRefPose as a single slot directly; mirror matches Reference A identically.
+            compare(cpuRefPose, out.mirrorPositionError, out.mirrorElementError);
+            out.hasMirror = true;
+        }
+        else if (group->isTracks)
         {
             const int phases = std::max(1, scene.miTrackPhases);
-            const uint32_t clip = unit / static_cast<uint32_t>(phases);
-            const int bucket = static_cast<int>(unit % static_cast<uint32_t>(phases));
+            const uint32_t clipCount = static_cast<uint32_t>(model->GetAnimClips().size());
+            const uint32_t clip = std::min<uint32_t>(instance->GetEffectiveTrackClip(), clipCount - 1);
+            const int bucket = AnimationSystem::TrackBucket(instance->GetEffectiveTrackPhase(), phases);
             const float t = AnimationSystem::TrackClipTimeSec(*model->GetAnimClips()[clip], bucket, phases, scene.miTrackGlobalTimeSec);
             terms.push_back({false, clip, t, 1.0f});
         }

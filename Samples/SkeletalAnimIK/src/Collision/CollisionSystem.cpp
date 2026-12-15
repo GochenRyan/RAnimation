@@ -39,6 +39,7 @@ namespace RAnimation
         }
 
         const glm::vec3 kWhite(0.92f, 0.92f, 0.92f);
+        const glm::vec3 kCyan(0.20f, 0.85f, 1.0f);
         const glm::vec3 kRed(1.0f, 0.2f, 0.2f);
         const glm::vec3 kWallRed(1.0f, 0.18f, 0.18f);
         const glm::vec3 kGroundBlue(0.15f, 0.55f, 1.0f);
@@ -132,12 +133,35 @@ namespace RAnimation
             return;
         }
         ++mFrame;
+        uint32_t perBoneCount = 0;
+        uint32_t rootCapsuleCount = 0;
+        uint32_t noneCount = 0;
+
         for (const std::shared_ptr<ModelInstance>& instance : scene.miModelInstances)
         {
-            if (instance == nullptr)
+            if (instance == nullptr || !scene.IsCharacterInstance(instance.get()))
             {
                 continue;
             }
+            const CollisionLevel level = instance->GetCollisionLevel();
+            if (level == CollisionLevel::None)
+            {
+                ++noneCount;
+                continue; // not marked seen -> existing body (if any) will be removed below
+            }
+
+            const CollisionBodyKind desiredKind =
+                    (level == CollisionLevel::RootCapsule) ? CollisionBodyKind::RootCapsule : CollisionBodyKind::PerBone;
+            const float safeScale = std::max(0.05f, instance->GetScale());
+            auto fillRootCapsuleDesc = [](const CollisionProfile& profile, float scale, CollisionShapeDesc& dst)
+            {
+                const float baseHh = (profile.hasWholeBody && profile.wholeBodyHalfHeight > 1e-3f) ? profile.wholeBodyHalfHeight : 0.55f;
+                const float baseR = (profile.hasWholeBody && profile.wholeBodyRadius > 1e-3f) ? profile.wholeBodyRadius : 0.30f;
+                dst.type = CollisionShapeDesc::Type::Capsule;
+                dst.halfHeight = baseHh * scale;
+                dst.radius = baseR * scale;
+            };
+
             auto it = mInstances.find(instance.get());
             if (it == mInstances.end())
             {
@@ -153,6 +177,7 @@ namespace RAnimation
                 }
                 InstanceEntry entry;
                 entry.slot = mFreeSlots.back();
+                entry.kind = desiredKind;
                 entry.model = model;
                 entry.modelEntry = &modelEntry;
                 for (const CollisionShapeDesc& d : modelEntry.profile->shapes)
@@ -162,8 +187,11 @@ namespace RAnimation
                         entry.shapes.push_back(&d);
                     }
                 }
+                entry.rootCapsuleScale = safeScale;
+                fillRootCapsuleDesc(*modelEntry.profile, safeScale, entry.rootCapsuleDesc);
+
                 std::string error;
-                if (!mWorld.AddBody(entry.slot, *modelEntry.profile, instance->GetWorldPosition(), error))
+                if (!mWorld.AddBody(entry.slot, *modelEntry.profile, desiredKind, instance->GetWorldPosition(), error, safeScale))
                 {
                     fmt::print(stderr, "CollisionSystem: {}\n", error);
                     continue;
@@ -172,11 +200,45 @@ namespace RAnimation
                 mSlotToInstance[entry.slot] = instance.get();
                 entry.worldPoses.resize(entry.shapes.size());
                 it = mInstances.emplace(instance.get(), std::move(entry)).first;
+                if (desiredKind == CollisionBodyKind::PerBone)
+                {
+                    InitPerBoneEntryPose(instance.get(), it->second);
+                }
             }
+            else if (it->second.kind != desiredKind ||
+                     (desiredKind == CollisionBodyKind::RootCapsule && std::abs(it->second.rootCapsuleScale - safeScale) > 1e-4f))
+            {
+                // Switch PerBone <-> RootCapsule (or rescale RootCapsule) in place without destroying the BodyID,
+                // avoiding spurious ContactMerger End/Begin events on tier transitions or scale edits.
+                std::string error;
+                if (mWorld.SetBodyKind(it->second.slot, *it->second.modelEntry->profile, desiredKind, error, safeScale))
+                {
+                    it->second.kind = desiredKind;
+                    it->second.rootCapsuleScale = safeScale;
+                    fillRootCapsuleDesc(*it->second.modelEntry->profile, safeScale, it->second.rootCapsuleDesc);
+                    if (desiredKind == CollisionBodyKind::PerBone)
+                    {
+                        InitPerBoneEntryPose(instance.get(), it->second);
+                    }
+                }
+                else
+                {
+                    fmt::print(stderr, "CollisionSystem: SetBodyKind failed: {}\n", error);
+                }
+            }
+
             it->second.frameSeen = mFrame;
+            if (it->second.kind == CollisionBodyKind::PerBone)
+            {
+                ++perBoneCount;
+            }
+            else
+            {
+                ++rootCapsuleCount;
+            }
         }
 
-        // Instances that disappeared from the scene (deleted / undo) release their body.
+        // Instances that disappeared from the scene or dropped to CollisionLevel::None release their body.
         for (auto it = mInstances.begin(); it != mInstances.end();)
         {
             if (it->second.frameSeen != mFrame)
@@ -189,40 +251,172 @@ namespace RAnimation
                 ++it;
             }
         }
+
+        mTiming.perBoneBodies = perBoneCount;
+        mTiming.rootCapsuleBodies = rootCapsuleCount;
+        mTiming.noCollisionCount = noneCount;
     }
 
-    void CollisionSystem::UpdateBodies(ModelAndInstanceData&)
+    void CollisionSystem::PosePerBoneEntry(ModelInstance* instance,
+                                           InstanceEntry& entry,
+                                           const Pose& pose,
+                                           double& outPoseUs,
+                                           double& outWriteUs)
+    {
+        const auto tp = std::chrono::steady_clock::now();
+        entry.model->ComputeNodeGlobals(pose, instance->GetLocalTransformMatrix(), mScratchGlobals);
+        mScratchPoses.resize(entry.shapes.size());
+        for (size_t i = 0; i < entry.shapes.size(); ++i)
+        {
+            const CollisionShapeDesc& d = *entry.shapes[i];
+            const glm::mat4& joint = mScratchGlobals[static_cast<size_t>(d.nodeIndex)];
+            CollisionShapePose& p = mScratchPoses[i];
+            // The joint matrices carry the asset's bind scale (UAL: 100 in the 3x3, translation already in
+            // metres), so the shape offset must go through the normalised rotation only, never the raw matrix.
+            const glm::quat jointRotation = RotationOf(joint);
+            p.position = glm::vec3(joint[3]) + jointRotation * d.center;
+            p.rotation = jointRotation * d.rotation;
+        }
+        entry.worldPoses = mScratchPoses;
+        outPoseUs += MicrosSince(tp);
+
+        const auto tw = std::chrono::steady_clock::now();
+        mWorld.SetBodyPose(entry.slot, instance->GetWorldPosition(), mScratchPoses);
+        outWriteUs += MicrosSince(tw);
+    }
+
+    void CollisionSystem::InitPerBoneEntryPose(ModelInstance* instance, InstanceEntry& entry)
+    {
+        if (instance == nullptr || entry.model == nullptr || entry.shapes.empty())
+        {
+            return;
+        }
+        double dummyPoseUs = 0.0;
+        double dummyWriteUs = 0.0;
+        if (instance->IsCpuAuthoritative() && instance->HasCleanCpuPose())
+        {
+            PosePerBoneEntry(instance, entry, instance->GetCpuPose(), dummyPoseUs, dummyWriteUs);
+            return;
+        }
+        // On frame 0 or immediately after a B -> A transition (before AnimationSystem::Update runs),
+        // initialize the PerBone compound shapes from static bind pose so they never collide piled at the feet.
+        const std::vector<Transform>& bind = entry.model->GetBindPose();
+        if (!bind.empty())
+        {
+            Pose bindView;
+            bindView.bones = const_cast<Transform*>(bind.data());
+            bindView.count = static_cast<uint32_t>(bind.size());
+            PosePerBoneEntry(instance, entry, bindView, dummyPoseUs, dummyWriteUs);
+        }
+    }
+
+    void CollisionSystem::UpdateRootBodies(ModelAndInstanceData&)
     {
         if (!mWorld.IsInitialized())
         {
             return;
         }
         const auto t0 = std::chrono::steady_clock::now();
-        double poseUs = 0.0;
         for (auto& [instancePtr, entry] : mInstances)
         {
-            ModelInstance* instance = instancePtr;
-            const auto tp = std::chrono::steady_clock::now();
-            // World joint matrices of what is being drawn (all tiers go through the CPU pose here).
-            entry.model->ComputeNodeGlobals(instance->GetCpuPose(), instance->GetLocalTransformMatrix(), mScratchGlobals);
-            mScratchPoses.resize(entry.shapes.size());
-            for (size_t i = 0; i < entry.shapes.size(); ++i)
+            const glm::vec3 pos = instancePtr->GetWorldPosition();
+            mWorld.SetBodyRootPosition(entry.slot, pos);
+            if (entry.kind == CollisionBodyKind::RootCapsule)
             {
-                const CollisionShapeDesc& d = *entry.shapes[i];
-                const glm::mat4& joint = mScratchGlobals[static_cast<size_t>(d.nodeIndex)];
-                CollisionShapePose& p = mScratchPoses[i];
-                // The joint matrices carry the asset's bind scale (UAL: 100 in the 3x3, translation already in
-                // metres), so the shape offset must go through the normalised rotation only, never the raw matrix.
-                const glm::quat jointRotation = RotationOf(joint);
-                p.position = glm::vec3(joint[3]) + jointRotation * d.center;
-                p.rotation = jointRotation * d.rotation;
+                entry.rootCapsulePose.position =
+                        pos + glm::vec3(0.0f, entry.rootCapsuleDesc.halfHeight + entry.rootCapsuleDesc.radius, 0.0f);
+                entry.rootCapsulePose.rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
             }
-            entry.worldPoses = mScratchPoses;
-            poseUs += MicrosSince(tp);
-            mWorld.SetBodyPose(entry.slot, instance->GetWorldPosition(), mScratchPoses);
+        }
+        mTiming.rootWriteUs = MicrosSince(t0);
+        mTiming.writeUs = mTiming.rootWriteUs + mTiming.perBoneWriteUs;
+    }
+
+    void CollisionSystem::SyncPushedInstance(ModelInstance* instance, const glm::vec3& appliedDelta)
+    {
+        if (!mWorld.IsInitialized() || instance == nullptr)
+        {
+            return;
+        }
+        auto it = mInstances.find(instance);
+        if (it == mInstances.end())
+        {
+            return;
+        }
+        InstanceEntry& entry = it->second;
+        const glm::vec3 pos = instance->GetWorldPosition();
+        mWorld.SetBodyRootPosition(entry.slot, pos);
+        if (entry.kind == CollisionBodyKind::RootCapsule)
+        {
+            entry.rootCapsulePose.position =
+                    pos + glm::vec3(0.0f, entry.rootCapsuleDesc.halfHeight + entry.rootCapsuleDesc.radius, 0.0f);
+            entry.rootCapsulePose.rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        }
+        else
+        {
+            for (CollisionShapePose& p : entry.worldPoses)
+            {
+                p.position += appliedDelta;
+            }
+        }
+    }
+
+    void CollisionSystem::UpdatePerBoneBodies(ModelAndInstanceData&)
+    {
+        if (!mWorld.IsInitialized())
+        {
+            return;
+        }
+        double poseUs = 0.0;
+        double writeUs = 0.0;
+        for (auto& [instancePtr, entry] : mInstances)
+        {
+            if (entry.kind != CollisionBodyKind::PerBone)
+            {
+                continue;
+            }
+            ModelInstance* instance = instancePtr;
+            // Safety guard: TierScheduler promotes PerBone instances to CPU-auth Tier A (Decision R1A).
+            if (!instance->IsCpuAuthoritative())
+            {
+                const auto tw = std::chrono::steady_clock::now();
+                mWorld.SetBodyRootPosition(entry.slot, instance->GetWorldPosition());
+                writeUs += MicrosSince(tw);
+                continue;
+            }
+            // Reuses the single authoritative mCpuPose produced by AnimationSystem (zero re-eval).
+            PosePerBoneEntry(instance, entry, instance->GetCpuPose(), poseUs, writeUs);
         }
         mTiming.poseUs = poseUs;
-        (void)t0;
+        mTiming.perBoneWriteUs = writeUs;
+        mTiming.writeUs = mTiming.rootWriteUs + mTiming.perBoneWriteUs;
+    }
+
+    void CollisionSystem::UpdateBodies(ModelAndInstanceData& scene)
+    {
+        if (!mWorld.IsInitialized())
+        {
+            return;
+        }
+        // Single-pass update (used by --collision-bench): write RootCapsule bodies once and PerBone
+        // bodies once (avoiding redundant SetPositionAndRotation on PerBone bodies).
+        const auto t0 = std::chrono::steady_clock::now();
+        bool anyRootCapsule = false;
+        for (auto& [instancePtr, entry] : mInstances)
+        {
+            if (entry.kind != CollisionBodyKind::RootCapsule)
+            {
+                continue;
+            }
+            anyRootCapsule = true;
+            const glm::vec3 pos = instancePtr->GetWorldPosition();
+            mWorld.SetBodyRootPosition(entry.slot, pos);
+            entry.rootCapsulePose.position =
+                    pos + glm::vec3(0.0f, entry.rootCapsuleDesc.halfHeight + entry.rootCapsuleDesc.radius, 0.0f);
+            entry.rootCapsulePose.rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        }
+        mTiming.rootWriteUs = anyRootCapsule ? MicrosSince(t0) : 0.0;
+        UpdatePerBoneBodies(scene);
     }
 
     void CollisionSystem::Step(float deltaTime)
@@ -425,7 +619,7 @@ namespace RAnimation
         }
         std::span<const CollisionPush> pushes = mWorld.Resolve();
         const CollisionStepTiming& t = mWorld.LastTiming();
-        mTiming.writeUs = t.writeUs;
+        mTiming.writeUs = mTiming.rootWriteUs + mTiming.perBoneWriteUs;
         mTiming.updateUs = t.updateUs;
         mTiming.resolveUs = t.resolveUs;
         mTiming.usedThreadPool = t.usedThreadPool;
@@ -531,13 +725,14 @@ namespace RAnimation
         mLinesDropped = 0;
         mLastTerrainTrianglesDrawn = 0;
         mTiming.drawUs = 0.0;
-        if (!mWorld.IsInitialized() || (!mSettings.showAABB && !mSettings.showShapes && !mSettings.showTerrainTriangles))
+        if (!mWorld.IsInitialized() ||
+            (!mSettings.showAABB && !mSettings.showShapes && !mSettings.showRootCapsules && !mSettings.showTerrainTriangles))
         {
             return;
         }
         const auto t0 = std::chrono::steady_clock::now();
 
-        if (mSettings.showAABB || mSettings.showShapes)
+        if (mSettings.showAABB || mSettings.showShapes || mSettings.showRootCapsules)
         {
             for (const auto& [instancePtr, entry] : mInstances)
             {
@@ -555,7 +750,7 @@ namespace RAnimation
                         out.Box(mn, mx, paired ? kRed : kWhite);
                     }
                 }
-                if (mSettings.showShapes)
+                if (entry.kind == CollisionBodyKind::PerBone && mSettings.showShapes)
                 {
                     const uint32_t mask = mWorld.ContactShapeMask(entry.slot);
                     for (size_t i = 0; i < entry.shapes.size(); ++i)
@@ -563,6 +758,11 @@ namespace RAnimation
                         const bool hit = i < 32 && (mask & (1u << i)) != 0;
                         AppendShapeWireframe(out, *entry.shapes[i], entry.worldPoses[i], hit ? kRed : kWhite);
                     }
+                }
+                else if (entry.kind == CollisionBodyKind::RootCapsule && (mSettings.showShapes || mSettings.showRootCapsules))
+                {
+                    const bool hit = mWorld.ContactShapeMask(entry.slot) != 0;
+                    AppendShapeWireframe(out, entry.rootCapsuleDesc, entry.rootCapsulePose, hit ? kRed : kCyan);
                 }
             }
         }

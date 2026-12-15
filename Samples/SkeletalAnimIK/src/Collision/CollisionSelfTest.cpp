@@ -443,6 +443,102 @@ namespace RAnimation
                               t1.indices.size() / 3,
                               t2.indices.size() / 3));
         }
+
+        void TestRootCapsuleAndKindSwitch()
+        {
+            fmt::print("\n-- RootCapsule, SetBodyRootPosition & in-place SetBodyKind --\n");
+            CollisionWorld world;
+            CollisionThreadingPolicy single;
+            single.mode = CollisionThreadingPolicy::Mode::Single;
+            std::string error;
+            Check(world.Init(16, single, error), "world init: " + error);
+
+            CollisionProfile profile = CapsuleProfile(0.55f, 0.30f);
+            profile.hasWholeBody = true;
+            profile.wholeBodyHalfHeight = 0.55f;
+            profile.wholeBodyRadius = 0.30f;
+
+            // Body origin is at the character's feet (y = 0); RotatedTranslatedShape lifts the capsule by hh + r = 0.85.
+            Check(world.AddBody(0, profile, CollisionBodyKind::RootCapsule, glm::vec3(0.0f), error),
+                  "AddBody slot 0 as RootCapsule: " + error);
+            Check(world.AddBody(1, profile, CollisionBodyKind::RootCapsule, glm::vec3(0.2f, 0.0f, 0.0f), error),
+                  "AddBody slot 1 as RootCapsule: " + error);
+            Check(world.BodyKind(0) == CollisionBodyKind::RootCapsule && world.ShapeCount(0) == 1,
+                  "slot 0 reports RootCapsule with 1 shape");
+
+            glm::vec3 mn(0.0f), mx(0.0f);
+            const bool hasBounds = world.GetBodyBounds(0, mn, mx);
+            Check(hasBounds && Near(mn.y, 0.0f, 0.06f) && Near(mx.y, 1.70f, 0.06f),
+                  fmt::format("RootCapsule feet-origin bounds: min.y={:.3f}, max.y={:.3f} (expected 0.00 / 1.70)", mn.y, mx.y));
+
+            // Overlap along X by 2*0.30 - 0.20 = 0.40 m -> each pushed 0.20 m using SetBodyRootPosition only.
+            world.SetBodyRootPosition(0, glm::vec3(0.0f));
+            world.SetBodyRootPosition(1, glm::vec3(0.2f, 0.0f, 0.0f));
+            world.Step(1.0f / 60.0f);
+            std::span<const CollisionPush> pushes = world.Resolve();
+            Check(pushes.size() == 2, fmt::format("two overlapping RootCapsules -> 2 pushes ({})", pushes.size()));
+            if (pushes.size() == 2)
+            {
+                const CollisionPush& a = pushes[0].slot == 0 ? pushes[0] : pushes[1];
+                const CollisionPush& b = pushes[0].slot == 0 ? pushes[1] : pushes[0];
+                Check(a.delta.x < 0.0f && b.delta.x > 0.0f && Near(glm::length(a.delta), 0.20f, 0.03f) &&
+                          Near(glm::length(b.delta), 0.20f, 0.03f) && a.delta.y == 0.0f && b.delta.y == 0.0f,
+                      fmt::format("RootCapsule pushes split half/half along X (a.x={:.3f}, b.x={:.3f})", a.delta.x, b.delta.x));
+            }
+            Check(world.ContactShapeMask(0) == 1u && world.ContactShapeMask(1) == 1u,
+                  "RootCapsule sets shape contact bit 0");
+
+            // In-place switch RootCapsule -> PerBone -> RootCapsule without removing/re-adding the body.
+            Check(world.SetBodyKind(0, profile, CollisionBodyKind::PerBone, error),
+                  "SetBodyKind RootCapsule -> PerBone: " + error);
+            Check(world.HasBody(0) && world.BodyCount() == 2 && world.BodyKind(0) == CollisionBodyKind::PerBone,
+                  "slot 0 switched to PerBone in place");
+
+            // Mixed pair: PerBone (slot 0) vs RootCapsule (slot 1) still resolves cleanly.
+            CollisionShapePose pose;
+            pose.position = glm::vec3(0.0f, 0.85f, 0.0f);
+            world.SetBodyPose(0, glm::vec3(0.0f), std::span<const CollisionShapePose>(&pose, 1));
+            world.SetBodyRootPosition(1, glm::vec3(0.2f, 0.0f, 0.0f));
+            world.Step(1.0f / 60.0f);
+            pushes = world.Resolve();
+            Check(pushes.size() == 2, fmt::format("mixed PerBone vs RootCapsule -> 2 pushes ({})", pushes.size()));
+
+            // Switch back to RootCapsule and verify step-up height filtering against terrain MeshShape.
+            Check(world.SetBodyKind(0, profile, CollisionBodyKind::RootCapsule, error),
+                  "SetBodyKind PerBone -> RootCapsule: " + error);
+            Check(world.BodyKind(0) == CollisionBodyKind::RootCapsule, "slot 0 back to RootCapsule");
+            world.RemoveBody(1);
+
+            StaticMeshDesc mesh;
+            auto addQuad = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d)
+            {
+                const uint32_t base = static_cast<uint32_t>(mesh.vertices.size());
+                mesh.vertices.push_back(a);
+                mesh.vertices.push_back(b);
+                mesh.vertices.push_back(c);
+                mesh.vertices.push_back(d);
+                mesh.indices.insert(mesh.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+            };
+            addQuad({-2, 0, 2}, {2, 0, 2}, {2, 0, -2}, {-2, 0, -2});
+            addQuad({-2, 0, -0.5f}, {2, 0, -0.5f}, {2, 0.20f, -0.5f}, {-2, 0.20f, -0.5f});
+            Check(world.SetStaticScene({}, std::span<const StaticMeshDesc>(&mesh, 1), error), "static step mesh: " + error);
+
+            // RootCapsule feet at y = 0.0, z = -0.35 (radius 0.30 overlaps riser at z = -0.50).
+            world.SetTerrainParams({45.0f, 0.35f});
+            world.SetBodyRootPosition(0, glm::vec3(0.0f, 0.0f, -0.35f));
+            world.Step(1.0f / 60.0f);
+            Check(world.Resolve().empty(), "RootCapsule low riser (0.20m) <= maxStepHeight (0.35m) produces no wall push");
+
+            world.SetTerrainParams({45.0f, 0.10f});
+            world.SetBodyRootPosition(0, glm::vec3(0.0f, 0.0f, -0.35f));
+            world.Step(1.0f / 60.0f);
+            pushes = world.Resolve();
+            Check(pushes.size() == 1 && pushes[0].delta.z > 0.05f,
+                  fmt::format("RootCapsule low riser (0.20m) > maxStepHeight (0.10m) blocks with +Z push ({:.3f})",
+                              pushes.empty() ? 0.0f : pushes[0].delta.z));
+
+            world.Shutdown();
+        }
     } // namespace
 
     int RunCollisionSelfTests()
@@ -457,6 +553,7 @@ namespace RAnimation
         TestContactMerger();
         TestStaticLayer();
         TestTerrainMeshAndRay();
+        TestRootCapsuleAndKindSwitch();
         fmt::print("\nCollision result: {}/{} passed\n", gChecks - gFails, gChecks);
         return gFails;
     }

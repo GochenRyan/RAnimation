@@ -336,15 +336,10 @@ namespace RAnimation
 
             const uint32_t instanceCount = static_cast<uint32_t>(modelType.second.size());
 
-            const auto pickBaseIter = context.sceneFrame->pickBaseByModel.find(modelType.first);
-            const uint32_t pickBase = pickBaseIter != context.sceneFrame->pickBaseByModel.end()
-                                              ? pickBaseIter->second
-                                              : 0;
-
             PushConstants pushConstants = {};
             pushConstants.modelStride = 0;
             pushConstants.worldPosOffset = static_cast<int>(worldPosOffset);
-            pushConstants.pickIDBase = static_cast<int>(pickBase);
+            pushConstants.pickIDBase = 0; // static geometry emits pickID = 0 in assimp.vs.hlsl
 
             context.NRI.CmdSetPipelineLayout(context.commandBuffer,
                                              nri::BindPoint::GRAPHICS,

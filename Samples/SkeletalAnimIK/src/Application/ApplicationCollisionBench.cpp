@@ -78,9 +78,12 @@ void Application::runCollisionBench()
     mCharacterSystem.Clear();
     CollisionSystem::Settings& settings = mCollisionSystem.GetSettings();
     settings.enabled = true;
+    settings.mode = CollisionMode::ForcePerBone;
     settings.pushApart = false; // keep the layout stable across the measured frames
     settings.showAABB = false;
     settings.showShapes = false;
+    scene.miTierSettings.mode = TierScheduleMode::ForceA;
+    scene.miEvalMode = EvalMode::PerCharacter;
     CollisionThreadingPolicy& threading = mCollisionSystem.World().Threading();
 
     fmt::print("\n## Collision benchmark\n\n");

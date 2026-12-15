@@ -80,6 +80,10 @@ namespace RAnimation
         {
             mEditor.Redo();
         }
+        void ClearHistory()
+        {
+            mEditor.Clear();
+        }
 
         // Records an instance-settings edit (transform / swap-axis / clip / speed) as one undo step.
         // The value is already applied live; this only pushes the before->after command.

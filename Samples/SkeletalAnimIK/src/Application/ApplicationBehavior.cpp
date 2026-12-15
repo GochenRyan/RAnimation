@@ -89,24 +89,8 @@ void Application::updateAgents(float deltaTime)
         }
     }
     mCharacterSystem.Update(deltaTime, scene, mSceneEditor.IsEditMode(), perception);
-
-    // §4.2: the follow cameras track the selected instance; a possession change selects the new player
-    static EntityId lastPossessed = ~EntityId{0}; // first frame: remember, do not override a chosen selection
-    if (lastPossessed == ~EntityId{0})
-    {
-        lastPossessed = mCharacterSystem.Possessed();
-    }
-    if (mCharacterSystem.Possessed() != lastPossessed)
-    {
-        lastPossessed = mCharacterSystem.Possessed();
-        for (size_t i = 0; i < scene.miModelInstances.size(); ++i)
-        {
-            if (lastPossessed != kInvalidEntityId && scene.miModelInstances[i]->GetEntityId() == lastPossessed)
-            {
-                scene.miSelectedInstance = static_cast<int>(i);
-            }
-        }
-    }
+    // Selection (miSelectedInstance) and camera follow (miFollowInstance) are decoupled from possession;
+    // possession changes no longer forcibly overwrite miSelectedInstance.
 }
 
 // §12.3 performance: N more agents on the test trees (half patrol, half watcher), 10 Hz, in an 8 m grid around
@@ -303,6 +287,7 @@ bool Application::loadCheckpoint(const std::string& slotPath, std::string& outEr
     mCharacterSystem.Clear();
     mSceneEditor.ClearForLoad();
     mSceneEditor.ImportScene(imported);
+    mSceneEditor.ClearHistory();
     mRenderer->GetRenderData().rdCameraRig = imported.camera;
     ModelAndInstanceData& scene = mSceneEditor.ModelData();
     mCharacterSystem.SyncFromScene(scene);
@@ -333,6 +318,35 @@ bool Application::loadCheckpoint(const std::string& slotPath, std::string& outEr
     if (mCharacterSystem.Possessed() != possessed)
     {
         mCharacterSystem.Possess(possessed);
+    }
+
+    // Align follow target and camera rig with restored possession so the next UI frame does not
+    // immediately fall back to Free and wipe possession when miFollowInstance is -1.
+    CameraRig& rig = mRenderer->GetRenderData().rdCameraRig;
+    rig.firstPerson.headStatus = HeadPoseStatus::Missing;
+    rig.thirdPerson.smoothInit = false;
+    rig.stationary.smoothInit = false;
+    int followIndex = -1;
+    if (possessed != kInvalidEntityId && rig.ActiveType() != CameraType::Free)
+    {
+        if (const Agent* possessedAgent = mCharacterSystem.Find(possessed);
+            possessedAgent != nullptr && possessedAgent->instance != nullptr)
+        {
+            for (size_t i = 0; i < scene.miModelInstances.size(); ++i)
+            {
+                if (scene.miModelInstances[i].get() == possessedAgent->instance.get())
+                {
+                    followIndex = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+    }
+    scene.miFollowInstance = followIndex;
+    scene.miSelectedInstance = followIndex;
+    if (rig.ActiveType() != CameraType::Free && scene.miFollowInstance < 0)
+    {
+        rig.active = static_cast<int>(CameraType::Free);
     }
 
     // 4: saved agents

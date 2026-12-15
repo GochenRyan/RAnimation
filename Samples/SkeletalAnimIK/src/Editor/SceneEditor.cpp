@@ -418,6 +418,7 @@ SceneEditor::ImportResult SceneEditor::ImportScene(const ImportedScene& scene)
                 {
                     mModelInstData.miStaticLayers.push_back(layer);
                 }
+                mModelInstData.miResetTierScheduler = true;
             },
             [this, newModels, newInstances, newLayers]()
             {
@@ -435,6 +436,7 @@ SceneEditor::ImportResult SceneEditor::ImportScene(const ImportedScene& scene)
                 {
                     removeModelInternal(model);
                 }
+                mModelInstData.miResetTierScheduler = true;
             },
             [this, newModels](bool currentlyApplied)
             {
@@ -455,7 +457,10 @@ void SceneEditor::ClearForLoad()
     mModelInstData.miModelInstances.clear();
     mModelInstData.miModelInstancesPerModel.clear();
     mModelInstData.miStaticLayers.clear();
-    mModelInstData.miSelectedInstance = 0;
+    mModelInstData.miSelectedInstance = -1;
+    mModelInstData.miFollowInstance = -1;
+    mModelInstData.miTierSettings.freezeScheduling = false;
+    mModelInstData.miResetTierScheduler = true;
     mUsedEntityIds.clear();
     mNextEntityId = 1;
 }
@@ -500,23 +505,25 @@ void SceneEditor::FocusCameraOn(std::shared_ptr<ModelInstance> instance)
         return;
     }
 
-    // The instance origin sits at the feet, so focusing on it frames the model too high. Aim at the
-    // centre of the joint AABB instead (roughly mid-body). Refresh the pose first (advance by 0 so the
-    // play time does not step) so the joint world matrices reflect this instance.
-    glm::vec3 focus = instance->GetWorldPosition();
-    std::vector<glm::mat4> globals;
-    instance->GetModel()->ComputeNodeGlobals(instance->GetCpuPose(), instance->GetLocalTransformMatrix(), globals);
-    if (!globals.empty())
+    // Aim at the centre of the joint AABB for CPU-authoritative instances; for GPU-authoritative (B/C)
+    // instances avoid triggering GetCpuPose() and aim at approximate mid-body height above feet.
+    glm::vec3 focus = instance->GetWorldPosition() + glm::vec3(0.0f, 0.9f * instance->GetScale(), 0.0f);
+    if (instance->IsCpuAuthoritative())
     {
-        glm::vec3 mn(std::numeric_limits<float>::max());
-        glm::vec3 mx(std::numeric_limits<float>::lowest());
-        for (const glm::mat4& m : globals)
+        std::vector<glm::mat4> globals;
+        instance->GetModel()->ComputeNodeGlobals(instance->GetCpuPose(), instance->GetLocalTransformMatrix(), globals);
+        if (!globals.empty())
         {
-            const glm::vec3 p = glm::vec3(m[3]);
-            mn = glm::min(mn, p);
-            mx = glm::max(mx, p);
+            glm::vec3 mn(std::numeric_limits<float>::max());
+            glm::vec3 mx(std::numeric_limits<float>::lowest());
+            for (const glm::mat4& m : globals)
+            {
+                const glm::vec3 p = glm::vec3(m[3]);
+                mn = glm::min(mn, p);
+                mx = glm::max(mx, p);
+            }
+            focus = (mn + mx) * 0.5f;
         }
-        focus = (mn + mx) * 0.5f;
     }
 
     mFocusCamera(focus);
@@ -574,7 +581,26 @@ void SceneEditor::removeInstanceInternal(const std::shared_ptr<ModelInstance>& i
     }
 
     auto& instances = mModelInstData.miModelInstances;
-    instances.erase(std::remove(instances.begin(), instances.end(), instance), instances.end());
+    auto adjustIndex = [](int& idx, int removedIdx)
+    {
+        if (idx == removedIdx)
+        {
+            idx = -1;
+        }
+        else if (idx > removedIdx)
+        {
+            --idx;
+        }
+    };
+    for (int i = static_cast<int>(instances.size()) - 1; i >= 0; --i)
+    {
+        if (instances[static_cast<size_t>(i)] == instance)
+        {
+            instances.erase(instances.begin() + i);
+            adjustIndex(mModelInstData.miSelectedInstance, i);
+            adjustIndex(mModelInstData.miFollowInstance, i);
+        }
+    }
 
     const std::string modelName = instance->GetModel()->GetModelFileName();
     auto& perModel = mModelInstData.miModelInstancesPerModel[modelName];

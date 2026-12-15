@@ -234,50 +234,11 @@ bool Renderer::Draw(float deltaTime, ModelAndInstanceData& modInstData)
     const float safeDeltaTime = std::max(deltaTime, 0.000001f);
 
     // Per-frame upload: each pass marshals its CPU-side data into its owned GPU buffers.
-    // AnimationTransformComputePass also publishes animatedDispatches + uploadedBoneOffsetMatrixCount
-    // into mSceneFrame, which is later passed via CommandContext to RecordPhase.
+    // HybridEvalComputePass packs character subgroups, assigns per-group pick IDs + drawOrderInstances,
+    // and publishes animatedDispatches / animatedGroups / allocatedBoneMatrixCount into mSceneFrame.
     mSceneFrame = SceneFrameData{};
     mSceneFrame.modelInstData = &modInstData;
     mSceneFrame.hasSceneGeometry = !modInstData.miModelInstances.empty();
-
-    // Assign global pick IDs in draw order. The draw passes iterate miModelInstancesPerModel over
-    // disjoint subsets (static vs. skinned); both look up their group's base here so each emitted
-    // pick ID (base + instanceID + 1) is globally unique. drawOrderInstances snapshots the order so
-    // a returned ID can be resolved back to an instance. Pick ID 0 means "nothing".
-    {
-        uint32_t runningPickBase = 0;
-        for (const auto& modelType : modInstData.miModelInstancesPerModel)
-        {
-            if (modelType.second.empty())
-            {
-                continue;
-            }
-            mSceneFrame.pickBaseByModel[modelType.first] = runningPickBase;
-            for (const auto& instance : modelType.second)
-            {
-                mSceneFrame.drawOrderInstances.emplace_back(instance);
-            }
-            runningPickBase += static_cast<uint32_t>(modelType.second.size());
-        }
-
-        if (!modInstData.miModelInstances.empty())
-        {
-            const int selectedIndex = modInstData.miSelectedInstance;
-            if (selectedIndex >= 0 && selectedIndex < static_cast<int>(modInstData.miModelInstances.size()))
-            {
-                const std::shared_ptr<ModelInstance>& selected =
-                        modInstData.miModelInstances[selectedIndex];
-                for (size_t i = 0; i < mSceneFrame.drawOrderInstances.size(); ++i)
-                {
-                    if (mSceneFrame.drawOrderInstances[i] == selected)
-                    {
-                        mSceneFrame.selectedPickID = static_cast<uint32_t>(i) + 1;
-                        break;
-                    }
-                }
-            }
-        }
-    }
 
     FrameContext frameContext = {mRenderData,
                                  mRenderData.NRI,
@@ -1082,15 +1043,23 @@ void Renderer::resolvePendingReadback(ModelAndInstanceData& modInstData)
         mRenderData.NRI.UnmapBuffer(*slot.readbackBuffer);
     }
 
-    if (pickID != 0 && pickID - 1 < slot.snapshot.size())
+    if (pickID == 0)
+    {
+        // Clicking empty sky or non-pickable terrain deselects (decision 2A).
+        modInstData.miSelectedInstance = -1;
+    }
+    else if (pickID - 1 < slot.snapshot.size())
     {
         const std::shared_ptr<ModelInstance>& picked = slot.snapshot[pickID - 1];
-        for (size_t i = 0; i < modInstData.miModelInstances.size(); ++i)
+        if (modInstData.IsCharacterInstance(picked.get()))
         {
-            if (modInstData.miModelInstances[i] == picked)
+            for (size_t i = 0; i < modInstData.miModelInstances.size(); ++i)
             {
-                modInstData.miSelectedInstance = static_cast<int>(i);
-                break;
+                if (modInstData.miModelInstances[i] == picked)
+                {
+                    modInstData.miSelectedInstance = static_cast<int>(i);
+                    break;
+                }
             }
         }
     }
@@ -1293,11 +1262,123 @@ void Renderer::updateTriangleCount(const ModelAndInstanceData& modInstData)
     }
 }
 
+void Renderer::PrepareCameraForScheduling(float deltaTime, const ModelAndInstanceData& modInstData)
+{
+    CameraRig& rig = mRenderData.rdCameraRig;
+    rig.active = std::clamp(rig.active, 0, 3);
+    const CameraType activeType = rig.ActiveType();
+    if (activeType != CameraType::FirstPerson)
+    {
+        rig.firstPerson.headStatus = HeadPoseStatus::Missing;
+    }
+    const float aspect = mRenderData.rdOutputResolution.y > 0
+                                 ? static_cast<float>(mRenderData.rdOutputResolution.x) /
+                                           static_cast<float>(mRenderData.rdOutputResolution.y)
+                                 : 16.0f / 9.0f;
+
+    if (activeType == CameraType::Free)
+    {
+        const ImGuiIO& io = ImGui::GetIO();
+        const bool mouseFree = !io.WantCaptureMouse;
+        const bool keysFree = !io.WantCaptureKeyboard && !io.WantTextInput;
+
+        CameraInput input;
+        input.mouseDelta = glm::vec2(io.MouseDelta.x, io.MouseDelta.y);
+        input.lookActive = mouseFree && io.MouseDown[1];
+        input.scroll = mouseFree ? io.MouseWheel : 0.0f;
+        if (keysFree)
+        {
+            const float fwd = (ImGui::IsKeyDown(ImGuiKey_W) ? 1.0f : 0.0f) - (ImGui::IsKeyDown(ImGuiKey_S) ? 1.0f : 0.0f);
+            const float rgt = (ImGui::IsKeyDown(ImGuiKey_D) ? 1.0f : 0.0f) - (ImGui::IsKeyDown(ImGuiKey_A) ? 1.0f : 0.0f);
+            const float eq = (ImGui::IsKeyDown(ImGuiKey_E) ? 1.0f : 0.0f) - (ImGui::IsKeyDown(ImGuiKey_Q) ? 1.0f : 0.0f);
+            input.moveForward = fwd;
+            input.moveRight = rgt;
+            input.moveUp = eq;
+        }
+        rig.free.Update(deltaTime, input, aspect);
+        mFreeCameraUpdatedThisFrame = true;
+        return;
+    }
+
+    mFreeCameraUpdatedThisFrame = false;
+
+    // Non-mutating preview of the follow camera's viewMatrix for TierScheduler using the follow
+    // target's current root position (does not advance damping or consume mouse delta).
+    const int followIndex = modInstData.miFollowInstance;
+    if (followIndex < 0 || followIndex >= static_cast<int>(modInstData.miModelInstances.size()))
+    {
+        return;
+    }
+    const std::shared_ptr<ModelInstance>& follow = modInstData.miModelInstances[static_cast<size_t>(followIndex)];
+    if (!follow)
+    {
+        return;
+    }
+    const float heightOffset = (activeType == CameraType::Stationary ? 0.9f : 1.55f) * follow->GetScale();
+    const glm::vec3 rootAnchor = follow->GetWorldPosition() + glm::vec3(0.0f, heightOffset, 0.0f);
+    const glm::vec3 worldUp(0.0f, 1.0f, 0.0f);
+
+    if (activeType == CameraType::ThirdPerson)
+    {
+        const ThirdPersonCamera& cam = rig.thirdPerson;
+        const glm::vec3 targetPos = cam.smoothInit ? cam.smoothedTarget : rootAnchor;
+        const float yaw = glm::radians(cam.yawDeg);
+        const float pitch = glm::radians(glm::clamp(cam.pitchDeg, -89.0f, 89.0f));
+        const glm::vec3 forward(std::cos(pitch) * std::cos(yaw), std::sin(pitch), std::cos(pitch) * std::sin(yaw));
+        const glm::vec3 camPos = targetPos - forward * cam.distance;
+        rig.thirdPerson.common.viewMatrix = glm::lookAtRH(camPos, targetPos, worldUp);
+    }
+    else if (activeType == CameraType::Stationary)
+    {
+        const StationaryCamera& cam = rig.stationary;
+        glm::vec3 lookAt = cam.smoothInit ? cam.smoothedTarget : rootAnchor;
+        if (glm::distance(lookAt, cam.position) < 1e-4f)
+        {
+            lookAt = cam.position + glm::vec3(0.0f, 0.0f, -1.0f);
+        }
+        rig.stationary.common.viewMatrix = glm::lookAtRH(cam.position, lookAt, worldUp);
+    }
+    else if (activeType == CameraType::FirstPerson)
+    {
+        const FirstPersonCamera& cam = rig.firstPerson;
+        // If we already have a valid head-bone viewMatrix from the previous frame, retain it for
+        // scheduling preview so rig root-axis conventions never flip frustum culling 180 deg.
+        if (cam.headStatus == HeadPoseStatus::Valid)
+        {
+            return;
+        }
+        const glm::vec3 rotRad = glm::radians(follow->GetRotation());
+        const glm::quat rootRot(rotRad);
+        const glm::quat finalRot =
+                glm::normalize(rootRot * glm::quat(glm::radians(glm::vec3(cam.pitchDeg, cam.yawDeg, cam.rollDeg))));
+        const glm::vec3 lookForward = finalRot * glm::vec3(0.0f, 0.0f, -1.0f);
+        const glm::vec3 eyePos = rootAnchor + lookForward * (cam.forwardPush * follow->GetScale());
+        rig.firstPerson.common.viewMatrix = glm::lookAtRH(eyePos, eyePos + lookForward, worldUp);
+    }
+}
+
 void Renderer::UpdateActiveCamera(float deltaTime, ModelAndInstanceData& modInstData)
 {
     CameraRig& rig = mRenderData.rdCameraRig;
     rig.active = std::clamp(rig.active, 0, 3);
     const CameraType activeType = rig.ActiveType();
+    if (activeType != CameraType::FirstPerson)
+    {
+        rig.firstPerson.headStatus = HeadPoseStatus::Missing;
+    }
+    const float aspect = mRenderData.rdOutputResolution.y > 0
+                                 ? static_cast<float>(mRenderData.rdOutputResolution.x) /
+                                           static_cast<float>(mRenderData.rdOutputResolution.y)
+                                 : 16.0f / 9.0f;
+
+    if (activeType == CameraType::Free && mFreeCameraUpdatedThisFrame)
+    {
+        // Free camera already applied deltaTime + input in PrepareCameraForScheduling; refresh matrices only.
+        rig.free.Update(0.0f, CameraInput{}, aspect);
+        mFreeCameraUpdatedThisFrame = false;
+        return;
+    }
+    mFreeCameraUpdatedThisFrame = false;
 
     // Gather input from ImGui IO. Guard against stealing input while a panel is hovered or a text field
     // (e.g. the import file dialog) has focus - mirrors the pick-click guard and the editor hotkeys.
@@ -1317,32 +1398,30 @@ void Renderer::UpdateActiveCamera(float deltaTime, ModelAndInstanceData& modInst
         input.moveForward = fwd;
         input.moveRight = rgt;
         input.moveUp = eq;   // Free: up/down
-        input.roll = eq;     // FirstPerson: head roll
     }
 
-    // Follow target = the currently selected instance (if any). FirstPerson rides the head joint,
-    // ThirdPerson orbits the head, Stationary looks at the joint-AABB centre (roughly mid-body).
-    // FirstPerson retains its view without a valid head; the others fall back to the feet origin.
+    // Follow target is decoupled from selection (miFollowInstance, locked via F / UI button).
+    // FirstPerson rides the head joint, ThirdPerson orbits the head, Stationary looks at mid-body.
+    // GPU-authoritative instances (e.g. Force B/C) fall back to root height without tripping GetCpuPose().
     CameraTarget target;
-    const int selectedIndex = modInstData.miSelectedInstance;
-    if (selectedIndex >= 0 && selectedIndex < static_cast<int>(modInstData.miModelInstances.size()))
+    const int followIndex = modInstData.miFollowInstance;
+    if (followIndex >= 0 && followIndex < static_cast<int>(modInstData.miModelInstances.size()))
     {
-        const std::shared_ptr<ModelInstance>& selected = modInstData.miModelInstances[selectedIndex];
-        if (selected)
+        const std::shared_ptr<ModelInstance>& follow = modInstData.miModelInstances[static_cast<size_t>(followIndex)];
+        if (follow)
         {
             target.hasTarget = true;
-            target.targetWorldPos = selected->GetWorldPosition(); // feet-origin fallback
+            const float headFallbackY = (activeType == CameraType::Stationary ? 0.9f : 1.55f) * follow->GetScale();
+            target.targetWorldPos = follow->GetWorldPosition() + glm::vec3(0.0f, headFallbackY, 0.0f);
 
             const bool needsPose = activeType == CameraType::FirstPerson ||
                                    activeType == CameraType::ThirdPerson ||
                                    activeType == CameraType::Stationary;
-            if (needsPose)
+            if (needsPose && follow->IsCpuAuthoritative())
             {
-                // Read the drawn pose's node globals from the instance's on-demand CPU pose (graph or
-                // track clip); the shared Node tree is no longer mutated per instance.
-                const std::shared_ptr<Model> model = selected->GetModel();
+                const std::shared_ptr<Model> model = follow->GetModel();
                 std::vector<glm::mat4> globals;
-                model->ComputeNodeGlobals(selected->GetCpuPose(), selected->GetLocalTransformMatrix(), globals);
+                model->ComputeNodeGlobals(follow->GetCpuPose(), follow->GetLocalTransformMatrix(), globals);
 
                 if (activeType == CameraType::Stationary)
                 {
@@ -1361,7 +1440,6 @@ void Renderer::UpdateActiveCamera(float deltaTime, ModelAndInstanceData& modInst
                 }
                 else
                 {
-                    // FirstPerson / ThirdPerson: follow the named head joint.
                     const std::string& headBoneName = (activeType == CameraType::FirstPerson)
                                                               ? rig.firstPerson.headBoneName
                                                               : rig.thirdPerson.headBoneName;
@@ -1372,7 +1450,7 @@ void Renderer::UpdateActiveCamera(float deltaTime, ModelAndInstanceData& modInst
                         target.targetWorldPos = glm::vec3(headWorld[3]);
                         if (activeType == CameraType::FirstPerson)
                         {
-                            target.SetHeadTransform(headWorld, selected->GetScale());
+                            target.SetHeadTransform(headWorld, follow->GetScale());
                         }
                     }
                 }
@@ -1380,8 +1458,6 @@ void Renderer::UpdateActiveCamera(float deltaTime, ModelAndInstanceData& modInst
         }
     }
 
-    const float aspect = static_cast<float>(mRenderData.rdOutputResolution.x) /
-                         static_cast<float>(mRenderData.rdOutputResolution.y);
     rig.Update(deltaTime, input, target, aspect);
 }
 

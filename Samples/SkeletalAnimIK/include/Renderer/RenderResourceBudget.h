@@ -129,7 +129,7 @@ namespace RAnimation
                                                           SaturatingMultiply(maxBonesPerInstance, matrixBytes * 2 + indexBytes));
             const uint64_t nodeBytes = SaturatingMultiply(animatedInstances,
                                                           SaturatingMultiply(maxNodesPerInstance,
-                                                                             nodeTransformBytes + matrixBytes + indexBytes));
+                                                                             nodeTransformBytes * 2 + indexBytes));
 
             return SaturatingAdd(SaturatingAdd(worldBytes, boneBytes), nodeBytes);
         }

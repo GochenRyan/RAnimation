@@ -1296,7 +1296,14 @@ namespace RAnimation
         {
             return nullptr;
         }
-        const EvalMode mode = AnimationSystem::EffectiveMode(*mInstance->GetModel(), scene.miEvalMode);
+        // Decision R4A: if an Agent is explicitly forced/pinned to Tier C (Tracks), pause graph
+        // construction and state machine animation evaluation instead of building an unticked PerNpc graph.
+        const EvalMode requested = mInstance->GetEffectiveEvalMode();
+        if (requested == EvalMode::Tracks)
+        {
+            return nullptr;
+        }
+        const EvalMode mode = AnimationSystem::EffectiveMode(*mInstance->GetModel(), requested);
         AnimGraphInstance* graph = mInstance->EnsureGraph(mode, scene.miTrackGlobalTimeSec);
         if (graph == nullptr)
         {

@@ -9,6 +9,7 @@
 
 #include <glm/glm.hpp>
 
+#include <AnimGraph/TierPolicy.h>
 #include <Collision/CollisionProfile.h>
 #include <Collision/CollisionWorld.h>
 #include <Collision/ContactEvent.h>
@@ -20,18 +21,24 @@ namespace RAnimation
 {
     class Model;
     class ModelInstance;
+    struct Pose;
 
     // Per-frame timing of the whole collision stage (CollisionWorld's numbers plus the pose work this
     // layer does). Microseconds; one frame.
     struct CollisionFrameTiming
     {
-        double poseUs = 0.0;     // EnsureCpuPose + ComputeNodeGlobals + shape poses, all instances
-        double writeUs = 0.0;    // CollisionWorld::SetBodyPose total
-        double updateUs = 0.0;   // PhysicsSystem::Update
-        double resolveUs = 0.0;  // CollisionWorld::Resolve
-        double drawUs = 0.0;     // debug line generation (0 when both toggles are off)
+        double rootWriteUs = 0.0;    // Phase 1: root-only SetBodyRootPosition total
+        double perBoneWriteUs = 0.0; // Phase 2: PerBone Jolt SetBodyPose total
+        double poseUs = 0.0;         // Phase 2: PerBone ComputeNodeGlobals + shape poses (reads clean mCpuPose)
+        double writeUs = 0.0;        // rootWriteUs + perBoneWriteUs (no cross-frame bleed)
+        double updateUs = 0.0;       // PhysicsSystem::Update
+        double resolveUs = 0.0;      // CollisionWorld::Resolve
+        double drawUs = 0.0;         // debug line generation (0 when all toggles are off)
         bool usedThreadPool = false;
         uint32_t bodies = 0;
+        uint32_t perBoneBodies = 0;
+        uint32_t rootCapsuleBodies = 0;
+        uint32_t noCollisionCount = 0;
         uint32_t manifolds = 0;
         uint32_t pushes = 0;
     };
@@ -45,9 +52,11 @@ namespace RAnimation
         struct Settings
         {
             bool enabled = true;
+            CollisionMode mode = CollisionMode::Auto; // Auto follows per-instance CollisionLevel from TierScheduler
             bool pushApart = true;             // apply Resolve() deltas to the instances (half to each side)
             bool showAABB = false;             // body bounds (white; red when the broad phase pairs it with another body)
             bool showShapes = false;           // sub-shape wireframes (white; red when the shape has a manifold) + penetration vectors
+            bool showRootCapsules = false;     // root capsule wireframes for B-tier (cyan; red on contact)
             bool showTerrainTriangles = true;  // contacted / raycast-hit terrain triangles (blue = ground, red = wall)
             int terrainLodIndex = 0;           // index into AvailableTerrainLods() (0 = LOD0, default original mesh)
             float maxSlopeAngleDeg = 45.0f;    // max walkable slope angle in degrees (ground vs wall threshold)
@@ -59,11 +68,15 @@ namespace RAnimation
         void Shutdown();
         bool IsInitialized() const { return mWorld.IsInitialized(); }
 
-        // Per frame, after AnimationSystem::Update and before the renderer reads instance transforms:
-        //   Sync -> UpdateBodies -> Step -> Resolve -> (caller applies pushes) -> BuildDebugLines
-        // Sync reconciles bodies with scene.miModelInstances (adds / removes), loading each model's
-        // collision profile on first sight. Models without a profile simply do not collide.
+        // Two-phase frame flow (decision 1A):
+        //   Phase 1 (before AnimationSystem::Update): Sync -> UpdateRootBodies -> Step -> Resolve -> apply root pushes
+        //   Phase 2 (after  AnimationSystem::Update): UpdatePerBoneBodies -> BuildDebugLines
+        // UpdateBodies() updates both RootCapsule and PerBone bodies in one call (used by --collision-bench).
         void Sync(ModelAndInstanceData& scene);
+        void UpdateRootBodies(ModelAndInstanceData& scene);
+        // Updates a body's Jolt position and cached debug pose immediately after push.delta is applied.
+        void SyncPushedInstance(ModelInstance* instance, const glm::vec3& appliedDelta);
+        void UpdatePerBoneBodies(ModelAndInstanceData& scene);
         void UpdateBodies(ModelAndInstanceData& scene);
         void Step(float deltaTime);
         // Pushes already mapped to instances (CollisionPush::slot is the body slot; use InstanceForSlot).
@@ -119,14 +132,20 @@ namespace RAnimation
         struct InstanceEntry
         {
             uint32_t slot = 0;
+            CollisionBodyKind kind = CollisionBodyKind::PerBone;
             std::shared_ptr<Model> model;
             const ModelEntry* modelEntry = nullptr;
             std::vector<CollisionShapePose> worldPoses;    // last frame's shape poses (debug drawing)
             std::vector<const CollisionShapeDesc*> shapes; // profile shapes with nodeIndex >= 0, body order
+            CollisionShapeDesc rootCapsuleDesc{};          // whole-body capsule geometry for debug wireframe
+            CollisionShapePose rootCapsulePose{};          // last frame's world pose of the root capsule
+            float rootCapsuleScale = 1.0f;                 // scale baked into the active Jolt RootCapsule shape
             uint32_t frameSeen = 0;
         };
 
         const ModelEntry& EnsureModel(const std::shared_ptr<Model>& model);
+        void PosePerBoneEntry(ModelInstance* instance, InstanceEntry& entry, const Pose& pose, double& outPoseUs, double& outWriteUs);
+        void InitPerBoneEntryPose(ModelInstance* instance, InstanceEntry& entry);
         ContactOwnerInfo OwnerInfo(uint32_t owner) const;
         void RemoveInstanceBody(uint32_t slot);
         void AppendShapeWireframe(DebugLineList& out, const CollisionShapeDesc& shape, const CollisionShapePose& pose, const glm::vec3& color);

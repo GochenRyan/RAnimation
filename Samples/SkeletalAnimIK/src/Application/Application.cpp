@@ -79,17 +79,16 @@ bool Application::init(unsigned int width, unsigned int height, std::string titl
     return true;
 }
 
-void Application::updateCollision(float deltaTime)
+void Application::updateRootCollision(float deltaTime)
 {
     ModelAndInstanceData& scene = mSceneEditor.ModelData();
     if (!mCollisionSystem.IsInitialized() || !mCollisionSystem.GetSettings().enabled)
     {
-        scene.miDebugLines.Clear();
         return;
     }
     mCollisionSystem.SyncStatics(scene);
     mCollisionSystem.Sync(scene);
-    mCollisionSystem.UpdateBodies(scene);
+    mCollisionSystem.UpdateRootBodies(scene);
     mCollisionSystem.Step(deltaTime);
     const std::span<const CollisionPush> pushes = mCollisionSystem.Resolve();
     if (mCollisionSystem.GetSettings().pushApart)
@@ -111,9 +110,33 @@ void Application::updateCollision(float deltaTime)
                 s.mWorldPosition += push.delta;
                 instance->SetInstanceSettings(s);
             }
+            // Keep Jolt body position and cached RootCapsule wireframe synced with the post-push position.
+            mCollisionSystem.SyncPushedInstance(instance, push.delta);
         }
     }
-    mCollisionSystem.BuildDebugLines(scene.miDebugLines);
+}
+
+void Application::updatePerBoneCollision()
+{
+    ModelAndInstanceData& scene = mSceneEditor.ModelData();
+    if (mCollisionSystem.IsInitialized() && mCollisionSystem.GetSettings().enabled)
+    {
+        mCollisionSystem.UpdatePerBoneBodies(scene);
+        mCollisionSystem.BuildDebugLines(scene.miDebugLines);
+    }
+    else
+    {
+        scene.miDebugLines.Clear();
+    }
+
+    // Level statics (colliders, zones, markers) on top of collision lines.
+    if (scene.miShowLevelStatics)
+    {
+        for (const StaticLayer& layer : scene.miStaticLayers)
+        {
+            AppendLevelStaticsLines(layer.statics, scene.miDebugLines);
+        }
+    }
 }
 
 void Application::updateCharacterInput()
@@ -140,7 +163,7 @@ void Application::updateCharacterInput()
     if (characterKeys)
     {
         // W/S forward, A/D strafe, Q/E turn, Shift jog, Alt sprint, Ctrl crouch, V aim (+ Up/Down pitch),
-        // Space jump, F punch, H hit, G toggle weapon, K die, U interact (P7).
+        // Space jump, J punch (F is Follow), H hit, G toggle weapon, K die, U interact (P7).
         CharacterInput& input = player.input;
         input.moveY = (ImGui::IsKeyDown(ImGuiKey_W) ? 1.0f : 0.0f) - (ImGui::IsKeyDown(ImGuiKey_S) ? 1.0f : 0.0f);
         input.moveX = (ImGui::IsKeyDown(ImGuiKey_D) ? 1.0f : 0.0f) - (ImGui::IsKeyDown(ImGuiKey_A) ? 1.0f : 0.0f);
@@ -152,7 +175,7 @@ void Application::updateCharacterInput()
         input.aimPitch = (ImGui::IsKeyDown(ImGuiKey_UpArrow) ? 1.0f : 0.0f) - (ImGui::IsKeyDown(ImGuiKey_DownArrow) ? 1.0f : 0.0f);
         if (ImGui::IsKeyPressed(ImGuiKey_Space, false))
             command(CommandType::Jump);
-        if (ImGui::IsKeyPressed(ImGuiKey_F, false))
+        if (ImGui::IsKeyPressed(ImGuiKey_J, false))
             command(CommandType::Action, "punch");
         if (ImGui::IsKeyPressed(ImGuiKey_H, false))
             command(CommandType::Action, "hit");
@@ -218,8 +241,27 @@ void Application::MainLoop()
         mUserInterface.CreateFrame(mRenderer->GetRenderData(), mSceneEditor);
         mUserInterface.Render(mRenderer->GetRenderData());
 
-        // Agents first: perception -> decisions -> steering -> state machines decide which graph / blend
-        // inputs this frame evaluates. Edit mode pauses perception, decisions and world time (D17).
+        // Refresh the active camera's viewMatrix BEFORE TierScheduler::Update so frame 0 and camera
+        // switch frames never classify the crowd against an identity or 1-frame-stale viewMatrix.
+        mRenderer->PrepareCameraForScheduling(deltaTime, mSceneEditor.ModelData());
+
+        // Tier scheduler runs BEFORE agents so CharacterController::ResolveNodes, AnimationSystem,
+        // CollisionSystem and HybridEvalComputePass all read the same per-instance tier for this frame.
+        {
+            const RRenderData& rd = mRenderer->GetRenderData();
+            const float aspect = rd.rdOutputResolution.y > 0
+                                         ? static_cast<float>(rd.rdOutputResolution.x) /
+                                                   static_cast<float>(rd.rdOutputResolution.y)
+                                         : 16.0f / 9.0f;
+            mTierScheduler.Update(deltaTime,
+                                  mSceneEditor.ModelData(),
+                                  rd.rdCameraRig,
+                                  aspect,
+                                  &mCharacterSystem,
+                                  mCollisionSystem.GetSettings().mode);
+        }
+
+        // Agents: perception -> decisions -> steering -> state machines decide graph inputs & movement.
         if (mControllerScript)
         {
             checkControllerFrame(mFramesRendered);
@@ -230,25 +272,25 @@ void Application::MainLoop()
             observeBehaviorFrame(mFramesRendered);
         }
 
-        // Advance every instance's animation graph (time, CPU seams, Work records) before the camera reads
-        // poses and before the renderer packs the frame.
+        // Phase 1 Collision (decision 1A): sync + root pushback BEFORE animation/IK so every character's
+        // world position is final before animation and future IK probes evaluate.
+        updateRootCollision(deltaTime);
+
+        // Single-pass animation evaluation: CPU-authoritative A-tier populates mCpuPose once; GPU B/C stay on GPU.
         mAnimationSystem.Update(deltaTime, mSceneEditor.ModelData());
 
-        // Collision after the poses are final for this frame: bodies follow the joints, contacts push the
-        // instance roots apart, debug lines are rebuilt. The camera and the renderer see the pushed positions.
-        updateCollision(deltaTime);
-        // Level statics (colliders, zones, markers) on top of the collision lines rebuilt above.
-        if (mSceneEditor.ModelData().miShowLevelStatics)
-        {
-            for (const StaticLayer& layer : mSceneEditor.ModelData().miStaticLayers)
-            {
-                AppendLevelStaticsLines(layer.statics, mSceneEditor.ModelData().miDebugLines);
-            }
-        }
+        // Phase 2 Collision: update A-tier PerBone compound shapes from the clean mCpuPose (zero re-eval)
+        // and rebuild collision + level static debug lines.
+        updatePerBoneCollision();
 
-        // Drive the active camera from this frame's ImGui input + the selected instance, after the UI
-        // frame is built (so IO is populated) and before Draw uploads the camera matrices.
+        // Finalize the active camera from this frame's ImGui input + post-animation follow target (head bone).
         mRenderer->UpdateActiveCamera(deltaTime, mSceneEditor.ModelData());
+
+        // Draw tier visuals & distance rings AFTER UpdateActiveCamera so rings use this frame's camera position.
+        {
+            ModelAndInstanceData& scene = mSceneEditor.ModelData();
+            mTierScheduler.AppendDebugLines(scene, mRenderer->GetRenderData().rdCameraRig, scene.miDebugLines);
+        }
 
         if (!mRenderer->Draw(deltaTime, mSceneEditor.ModelData()))
         {

@@ -1,14 +1,11 @@
 #include "NRI.hlsl"
 #include "hybrid_common.hlsli"
 
-// The one pose-evaluation kernel shared by all three tiers:
-//   thread group = one Work record (a character, an NPC or a crowd track), thread = node.
+// The one pose-evaluation kernel shared by all tiers:
+//   thread group = one Work record (a character, an NPC or an active crowd track), thread = node.
 //   Each term is either a row-interpolated sample of the baked TRS texture or a CPU-uploaded slot pose;
-//   terms are blended with a flattened weighted nlerp and composed into the node's local T*R*S matrix.
-//   A term may carry a mask row (LayeredBlend): its weight is multiplied by a per-node factor. The rows are
-//   complementary, so the per-node sum is already 1; dividing by it only absorbs what Flatten dropped
-//   (pruned branches) and rounding.
-// The tiers only differ in how the CPU issues the dispatch (see HybridEvalComputePass::Record).
+//   terms are blended with a flattened weighted nlerp and written as local TRS (NodeTransformData) so
+//   downstream GpuIKComputePass and BoneMatrixComputePass consume local TRS directly without matrix decomposition.
 
 struct Constants
 {
@@ -23,7 +20,7 @@ NRI_ROOT_CONSTANTS(Constants, g_PushConstants, 0, 2);
 NRI_RESOURCE(StructuredBuffer<HybridWork>, g_Works, t, 0, 0);
 NRI_RESOURCE(StructuredBuffer<HybridTerm>, g_Terms, t, 1, 0);
 NRI_RESOURCE(StructuredBuffer<NodeTransformData>, g_Slots, t, 2, 0);
-NRI_RESOURCE(RWStructuredBuffer<float4x4>, g_trsMat, u, 3, 0);
+NRI_RESOURCE(RWStructuredBuffer<NodeTransformData>, g_localTrs, u, 3, 0);
 NRI_RESOURCE(StructuredBuffer<float>, g_Masks, t, 4, 0);
 
 NRI_RESOURCE(Texture2D<float4>, g_TrsTex, t, 0, 1);
@@ -84,8 +81,13 @@ void main(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
         {
             T /= wsum;
             S /= wsum;
+            R = normalize(R);
         }
 
-        g_trsMat[work.outputBase + node] = ComposeTRS(T, R, S);
+        NodeTransformData outTrs;
+        outTrs.translation = float4(T, 0.0f);
+        outTrs.scale = float4(S, 0.0f);
+        outTrs.rotation = R;
+        g_localTrs[work.outputBase + node] = outTrs;
     }
 }
