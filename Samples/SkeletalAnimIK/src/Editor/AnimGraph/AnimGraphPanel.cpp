@@ -801,6 +801,52 @@ namespace RAnimation
                     CommitEdit(sceneEditor, "Toggle Loop");
                 }
             }
+            if (type->bHasAdditiveSpace)
+            {
+                static const char* kSpaceNames[] = {"Local", "MeshSpace"};
+                int spaceIdx = (node.AdditiveSpace == "MeshSpace") ? 1 : 0;
+                if (ImGui::Combo("Space", &spaceIdx, kSpaceNames, IM_ARRAYSIZE(kSpaceNames)))
+                {
+                    BeginEdit();
+                    node.AdditiveSpace = kSpaceNames[spaceIdx];
+                    CommitEdit(sceneEditor, "Change Additive Space");
+                }
+            }
+            if (type->bHasIKChain)
+            {
+                char chainBuf[64] = {};
+                std::snprintf(chainBuf, sizeof(chainBuf), "%s", node.ChainName.c_str());
+                if (ImGui::InputText("Chain", chainBuf, sizeof(chainBuf)))
+                {
+                    node.ChainName = chainBuf;
+                }
+                if (ImGui::IsItemActivated()) BeginEdit();
+                if (ImGui::IsItemDeactivatedAfterEdit()) CommitEdit(sceneEditor, "Change IK Chain");
+
+                if (node.Type != "FullBodyIK")
+                {
+                    char targetBuf[64] = {};
+                    std::snprintf(targetBuf, sizeof(targetBuf), "%s", node.TargetName.c_str());
+                    if (ImGui::InputText("Target", targetBuf, sizeof(targetBuf)))
+                    {
+                        node.TargetName = targetBuf;
+                    }
+                    if (ImGui::IsItemActivated()) BeginEdit();
+                    if (ImGui::IsItemDeactivatedAfterEdit()) CommitEdit(sceneEditor, "Change IK Target");
+                }
+
+                if (node.Type == "IKChain" || node.Type == "FullBodyIK")
+                {
+                    char solverBuf[32] = {};
+                    std::snprintf(solverBuf, sizeof(solverBuf), "%s", node.SolverName.c_str());
+                    if (ImGui::InputText("Solver", solverBuf, sizeof(solverBuf)))
+                    {
+                        node.SolverName = solverBuf;
+                    }
+                    if (ImGui::IsItemActivated()) BeginEdit();
+                    if (ImGui::IsItemDeactivatedAfterEdit()) CommitEdit(sceneEditor, "Change IK Solver");
+                }
+            }
             if (type->bHasCacheName)
             {
                 char buffer[64];

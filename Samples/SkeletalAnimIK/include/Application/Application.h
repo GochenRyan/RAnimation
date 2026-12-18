@@ -13,6 +13,8 @@
 #include <Agent/CharacterSystem.h>
 #include <Behavior/BehaviorSystem.h>
 #include <Collision/CollisionSystem.h>
+#include <IK/IKInteractionSystem.h>
+#include <IK/IKSystem.h>
 
 namespace RAnimation
 {
@@ -147,6 +149,11 @@ namespace RAnimation
         // Character-vs-character collision (Jolt). Runs after the animation stage with this frame's CPU poses
         // and writes its pushes back into the instances before the renderer reads their transforms.
         CollisionSystem mCollisionSystem{};
+
+        // 4-Layer IK System: terrain probes, Foot IK, Look-At/Gaze, B-tier throttled probes, debug lines.
+        IKSystem mIKSystem{};
+        // Iter 2: Contact_Lab interaction coordinator (Hand Reach, Root Motion, Motion Warping, dynamic props).
+        IKInteractionSystem mIKInteractionSystem{};
 
         // Window title without the mode suffix; a "  [edit]" tag is appended while in Edit mode.
         std::string mBaseTitle;

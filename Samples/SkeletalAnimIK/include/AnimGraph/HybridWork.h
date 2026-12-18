@@ -4,6 +4,7 @@
 #include <vector>
 
 #include <AnimGraph/Pose.h>
+#include <IK/IKTypes.h>
 
 namespace RAnimation
 {
@@ -35,7 +36,9 @@ namespace RAnimation
     static_assert(sizeof(HybridWork) == 16, "HybridWork must match the HLSL layout");
 
     constexpr uint32_t kHybridTermSlotBit = 0x80000000u;
-    constexpr uint32_t kHybridTermIndexMask = 0x7FFFFFFFu;
+    constexpr uint32_t kHybridTermAddBit  = 0x40000000u;
+    constexpr uint32_t kHybridTermRefBit  = 0x20000000u;
+    constexpr uint32_t kHybridTermIndexMask = 0x1FFFFFFFu;
     constexpr uint32_t kMaxTermsPerWork = 16;   // buffer capacity per Work; the editor refuses graphs beyond it
     constexpr uint32_t kMaxSlotsPerWork = 4;    // CPU->GPU seams per instance
     constexpr uint32_t kMaxMaskRowsPerWork = 8; // LayeredBlend factor rows per instance (2 per layered node on a path)
@@ -49,6 +52,7 @@ namespace RAnimation
         float timeSec = 0.0f;
         float weight = 0.0f;
         int maskRow = -1;     // LOCAL row in HybridWorkCpu::maskRows, -1 = none
+        uint8_t channel = 0;  // 0 = Base, 1 = Additive, 2 = Additive Ref
     };
 
     // What one instance hands to the renderer each frame: the terms plus the CPU-evaluated slot poses
@@ -62,6 +66,8 @@ namespace RAnimation
         uint32_t slotCount = 0;
         uint32_t maskRowCount = 0;
         uint32_t nodeCount = 0;
+        bool hasGpuIk = false;
+        GpuIKInstanceWork gpuIk{};
 
         void Clear()
         {
@@ -70,6 +76,8 @@ namespace RAnimation
             maskRows.clear();
             slotCount = 0;
             maskRowCount = 0;
+            hasGpuIk = false;
+            gpuIk = GpuIKInstanceWork{};
         }
 
         Transform* AllocateSlot()

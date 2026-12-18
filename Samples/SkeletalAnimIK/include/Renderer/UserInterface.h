@@ -23,6 +23,8 @@ namespace RAnimation
     class CharacterSystem;
     class CollisionSystem;
     class BehaviorSystem;
+    class IKSystem;
+    class IKInteractionSystem;
 
     class UserInterface
     {
@@ -56,6 +58,15 @@ namespace RAnimation
         {
             mCollisionSystem = collision;
         }
+        // Optional: the "IK System" header drives live IK parameters, solver hot-swap, chains & .ik.json I/O.
+        void SetIKSystem(IKSystem* ikSystem)
+        {
+            mIKSystem = ikSystem;
+        }
+        void SetIKInteractionSystem(IKInteractionSystem* interactionSystem)
+        {
+            mIKInteractionSystem = interactionSystem;
+        }
 
         void CreateFrame(RRenderData& renderData, SceneEditor& sceneEditor);
         void Render(RRenderData& renderData);
@@ -86,6 +97,8 @@ namespace RAnimation
 
         // "Collision (Jolt)" header: mode, toggles, thread mode + threshold, split per-frame timings.
         void drawCollisionPanel(ModelAndInstanceData& modInstData);
+        // "IK System" header: solver hot-swap, live parameters, manual targets, telemetry, chain & limit editors.
+        void drawIKPanel(ModelAndInstanceData& modInstData);
 
         // Helper invoked right after a slider widget: coalesces a drag into one settings-edit command.
         // `edited` is the live working copy (the value being applied this frame), used as the "after".
@@ -152,6 +165,9 @@ namespace RAnimation
         std::optional<AgentConfig> mPendingAgentBefore;
         std::shared_ptr<ModelInstance> mPendingAgentInstance;
         CollisionSystem* mCollisionSystem = nullptr;
+        IKSystem* mIKSystem = nullptr;
+        IKInteractionSystem* mIKInteractionSystem = nullptr;
+        std::string mIKStatus;
         std::string mCharacterStatus;
 
         // Crowd spawn: N x M grid of the selected model with random clip / phase / yaw + optional Agent ratio.

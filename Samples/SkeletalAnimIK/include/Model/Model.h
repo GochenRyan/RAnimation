@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <AnimGraph/Pose.h>
+#include <IK/IKRigAsset.h>
 #include <Model/AnimClip.h>
 #include <Model/ClipSampling.h>
 #include <Model/Bone.h>
@@ -63,6 +64,21 @@ namespace RAnimation
         const std::vector<Transform>& GetBindPose() const { return mBindPose; }
         const std::unordered_map<std::string, int32_t>& GetNodeIndexByName() const { return mNodeIndexByName; }
         const std::vector<int32_t>& GetNodeParentIndices() const { return mNodeParentIndex; }
+        // Headless unit-test helper: populates node name/parent/bind tables without GPU upload.
+        void InitSyntheticSkeletonForTest(const std::vector<std::string>& names,
+                                          const std::vector<int32_t>& parents,
+                                          const std::vector<Transform>& bindPose)
+        {
+            mNodeList.clear();
+            mNodeIndexByName.clear();
+            for (size_t i = 0; i < names.size(); ++i)
+            {
+                mNodeList.push_back(std::make_shared<Node>(names[i]));
+                mNodeIndexByName[names[i]] = static_cast<int32_t>(i);
+            }
+            mNodeParentIndex = parents;
+            mBindPose = bindPose;
+        }
         const ChannelToNodeTable& GetChannelToNodeTable(size_t clipIndex) const { return mChannelToNode.at(clipIndex); }
         // Global matrices (instanceLocal * node0 * ... * node) for a pose, in node order. Replaces reading
         // the shared Node tree after UpdateAnimation(0).
@@ -76,6 +92,13 @@ namespace RAnimation
 
         // Canonical Y-up local bounds computed once at load from bind-pose skinned vertices (or baked static mesh).
         const ModelLocalBounds& GetLocalBounds() const { return mLocalBounds; }
+
+        // Optional sibling IK rig asset (<AssetStem>.ik.json), loaded automatically when present.
+        bool HasIKRig() const { return mIKRig.IsValid(); }
+        const IKRigAsset& GetIKRig() const { return mIKRig; }
+        IKRigAsset& MutableIKRig() { return mIKRig; }
+        bool ReloadIKRig(std::string& outError);
+        bool SaveIKRig(std::string& outError) const;
 
         // Baked TRS texture, CPU side (header + clip table + texels). The GPU objects are created by the
         // renderer (Phase 3). Not ready => the GPU evaluation tiers fall back to the CPU tier for this model.
@@ -131,6 +154,7 @@ namespace RAnimation
         void computeLocalBounds();
 
         ModelLocalBounds mLocalBounds{};
+        IKRigAsset mIKRig{};
 
         std::string mModelFilenamePath;
         std::string mModelFilename;

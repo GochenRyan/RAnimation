@@ -14,6 +14,99 @@ def Xform "Contact_Lab" (
     prepend variantSets = "lod"
 )
 {
+    def Scope "IKMarkers"
+    {
+        def Xform "Station01_Stairs"
+        {
+            custom string ranim:ikStation = "FootIK_Stairs"
+            double3 xformOp:translate = (-9, 0.01, 6.8)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "Station02_Incline"
+        {
+            custom string ranim:ikStation = "FootIK_Incline"
+            double3 xformOp:translate = (-3, 0.01, 6.8)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "Station03_Terrain"
+        {
+            custom string ranim:ikStation = "FootIK_Terrain"
+            double3 xformOp:translate = (3, 0.01, 6.8)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "Station04_Cup"
+        {
+            custom string ranim:ikStation = "HandIK_Cup"
+            double3 xformOp:translate = (8.82, 0.91, 5.03)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "Station05_Wall"
+        {
+            custom string ranim:ikStation = "HandIK_Wall"
+            double3 xformOp:translate = (-9, 1.25, -0.5)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "Station07_Door"
+        {
+            custom string ranim:ikStation = "HandIK_DoorHandle"
+            double3 xformOp:translate = (3.3, 1.016, -1.115)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "Station08_Case"
+        {
+            custom string ranim:ikStation = "TwoHandIK_Case"
+            double3 xformOp:translate = (9, 0.785, -0.93)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "Station09_Railway"
+        {
+            custom string ranim:ikStation = "HandIK_Handrail"
+            double3 xformOp:translate = (-9.8, 0.95, -6.2)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "Station10_Ladder"
+        {
+            custom string ranim:ikStation = "ClimbIK_Ladder"
+            double3 xformOp:translate = (-4.9, 1.2, -6.2)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "Station11_Vault"
+        {
+            custom string ranim:ikStation = "HandIK_Vault"
+            double3 xformOp:translate = (0, 0.82, -6.2)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "Station12_Seating"
+        {
+            custom string ranim:ikStation = "FullBodyIK_Seat"
+            double3 xformOp:translate = (4.9, 0.45, -6)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "Station13_RockFace"
+        {
+            custom string ranim:ikStation = "ClimbIK_RockFace"
+            double3 xformOp:translate = (9.8, 1.5, -6.5)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "Station14_Gaze"
+        {
+            custom string ranim:ikStation = "LookAt_GazeCenter"
+            double3 xformOp:translate = (-3, 1.55, -0.45)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+    }
     variantSet "lod" = {
         "LOD0" (
             prepend payload = @./lod/Contact_Lab_LOD0.usdc@

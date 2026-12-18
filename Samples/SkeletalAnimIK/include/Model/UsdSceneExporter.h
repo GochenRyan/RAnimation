@@ -39,6 +39,7 @@ namespace RAnimation
         InstanceSettings settings;
         EntityId entityId = kInvalidEntityId; // kInvalidEntityId: the file predates entity ids
         std::optional<AgentConfig> agent;
+        std::optional<PropConfig> prop;
     };
 
     struct ImportedStaticLayer

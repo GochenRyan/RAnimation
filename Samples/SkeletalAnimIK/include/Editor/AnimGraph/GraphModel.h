@@ -73,6 +73,8 @@ namespace RAnimation
         bool bHasSelect = false;          // CrossfadeSelect: ActiveIndex + BlendTime + input names
         bool bHasParam2 = false;          // BlendSpace2D: second input (speed)
         bool bHasSlot = false;            // AnimSlot: slot name
+        bool bHasAdditiveSpace = false;   // AdditiveBlend: Local / MeshSpace
+        bool bHasIKChain = false;         // IKChain / LookAt / FullBodyIK: ChainName, TargetName, SolverName
     };
 
     inline const std::vector<NodeTypeDesc>& NodeTypeRegistry()
@@ -108,6 +110,31 @@ namespace RAnimation
                  {{"In0", PinType::Pose}, {"In1", PinType::Pose}, {"In2", PinType::Pose}},
                  {{"Pose", PinType::Pose}},
                  false, false, false, true, 0.0f, 1.0f, "Param", false, false, true},
+                // AdditiveBlend: out = Base + Alpha * (Additive - Ref), Local (GPU/CPU) or MeshSpace (CPU).
+                {"AdditiveBlend",
+                 {{"Base", PinType::Pose}, {"Additive", PinType::Pose}, {"Ref", PinType::Pose}},
+                 {{"Pose", PinType::Pose}},
+                 false, true, false, true, 1.0f, 1.0f, "Alpha", false, false, false, false, false, true, false},
+                // IKChain: post-blend single-chain IK (TwoBone on GPU/CPU, CCD/FABRIK/DLS on CPU).
+                {"IKChain",
+                 {{"Source", PinType::Pose}},
+                 {{"Pose", PinType::Pose}},
+                 false, true, false, true, 1.0f, 1.0f, "Alpha", false, false, false, false, false, false, true},
+                // LookAt: multi-bone Aim / Gaze IK (GPU/CPU).
+                {"LookAt",
+                 {{"Source", PinType::Pose}},
+                 {{"Pose", PinType::Pose}},
+                 false, true, false, true, 1.0f, 1.0f, "Alpha", false, false, false, false, false, false, true},
+                // FullBodyIK: multi-chain whole-body IK (CPU only).
+                {"FullBodyIK",
+                 {{"Source", PinType::Pose}},
+                 {{"Pose", PinType::Pose}},
+                 false, true, false, false, 1.0f, 1.0f, "Alpha", false, false, false, false, false, false, true},
+                // TwistSolver: procedural Twist bone pass after IK (GPU/CPU).
+                {"TwistSolver",
+                 {{"Source", PinType::Pose}},
+                 {{"Pose", PinType::Pose}},
+                 false, true, false, true, 1.0f, 1.0f, "Alpha"},
                 {"SaveCachedPose", {{"Source", PinType::Pose}}, {}, false, false, true, false},
                 {"UseCachedPose", {}, {{"Pose", PinType::Pose}}, false, false, true, false},
 

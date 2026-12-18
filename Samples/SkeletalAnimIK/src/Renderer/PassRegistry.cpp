@@ -88,8 +88,11 @@ namespace RAnimation
         {
             LastAccessState& last = mLastAccess[access.handle.index];
 
-            // Skip when the buffer is already in the requested state.
-            if (last.initialized && last.access == access.access && last.stage == access.stage)
+            // Skip when the buffer is already in the requested read-only state.
+            // Never skip for SHADER_RESOURCE_STORAGE (UAV): consecutive storage passes need a UAV barrier.
+            const bool isStorage =
+                    (static_cast<uint32_t>(access.access) & static_cast<uint32_t>(nri::AccessBits::SHADER_RESOURCE_STORAGE)) != 0u;
+            if (last.initialized && !isStorage && last.access == access.access && last.stage == access.stage)
             {
                 continue;
             }

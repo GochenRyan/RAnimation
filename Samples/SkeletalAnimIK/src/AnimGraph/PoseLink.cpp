@@ -47,7 +47,35 @@ namespace RAnimation
         }
         if (Ctx.Instance != nullptr)
         {
-            ++Ctx.Instance->NumUpdateVisits;
+            const uint64_t frame = Ctx.Instance->UpdateFrame;
+            if (frame != 0 && LinkedNode->LastUpdateFrame == frame)
+            {
+                // Already updated this frame (DAG diamond): accumulate weight and propagate additional
+                // blend weight to interior descendants with dt = 0 (never re-advancing clocks).
+                const float addW = Ctx.GetFinalBlendWeight();
+                const float prevW = LinkedNode->LastWeight;
+                LinkedNode->LastWeight = std::min(1.0f, prevW + addW);
+                const float deltaW = LinkedNode->LastWeight - prevW;
+                if (deltaW > 1e-6f)
+                {
+                    std::vector<PoseLink*> childLinks;
+                    LinkedNode->GatherLinks(childLinks);
+                    if (!childLinks.empty())
+                    {
+                        UpdateContext prop = Ctx.WithNodeId(LinkID);
+                        prop.DeltaTime = 0.0f;
+                        prop.Weight = deltaW;
+                        prop.WeightOnly = true;
+                        LinkedNode->Update_AnyThread(prop);
+                    }
+                }
+                return;
+            }
+            LinkedNode->LastUpdateFrame = frame;
+            if (!Ctx.WeightOnly)
+            {
+                ++Ctx.Instance->NumUpdateVisits;
+            }
         }
         LinkedNode->LastWeight = Ctx.GetFinalBlendWeight();
         LinkedNode->Update_AnyThread(Ctx.WithNodeId(LinkID));

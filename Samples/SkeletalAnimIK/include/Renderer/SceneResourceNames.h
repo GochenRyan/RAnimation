@@ -21,6 +21,7 @@ namespace RAnimation
         inline constexpr const char* kHybridTermBuffer = "HybridTermBuffer";
         inline constexpr const char* kHybridMaskBuffer = "HybridMaskBuffer";
         inline constexpr const char* kCrowdInstanceBuffer = "CrowdInstanceBuffer";
+        inline constexpr const char* kGpuIKWorkBuffer = "GpuIKWorkBuffer";
 
         inline constexpr const char* kCameraBufferView = "CameraBufferView";
         inline constexpr const char* kWorldMatrixBufferView = "WorldMatrixBufferView";
@@ -37,5 +38,6 @@ namespace RAnimation
         inline constexpr const char* kHybridTermBufferView = "HybridTermBufferView";
         inline constexpr const char* kHybridMaskBufferView = "HybridMaskBufferView";
         inline constexpr const char* kCrowdInstanceBufferView = "CrowdInstanceBufferView";
+        inline constexpr const char* kGpuIKWorkBufferView = "GpuIKWorkBufferView";
     } // namespace SceneResourceNames
 } // namespace RAnimation

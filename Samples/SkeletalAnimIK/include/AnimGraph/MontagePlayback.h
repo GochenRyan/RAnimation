@@ -24,6 +24,8 @@ namespace RAnimation
         float blendInSec = 0.1f;
         float blendOutSec = 0.2f;
         bool loop = false;
+        bool holdLastFrame = false;      // clamp at clip end and hold until Stop() is called (e.g. grasp grip)
+        bool consumeRootMotion = false;  // strip root joint TRS on A-tier during In/Hold/Out (Decision 3A)
         int priority = 0;        // a new request only replaces a playing montage of lower or equal priority
         bool lockMovement = false;
         std::vector<MontageNotify> notifies;
@@ -83,9 +85,8 @@ namespace RAnimation
                     const float clamped = std::min(mTime, duration);
                     Collect(prev, clamped, crossed);
                     mTime = clamped;
-                    // natural end: start blending out so weight hits 0 at the clip end. The part of this
-                    // step already past the start point counts towards the blend-out.
-                    if (mPhase != Phase::Out && mTime >= duration - mDesc.blendOutSec)
+                    // natural end: start blending out so weight hits 0 at the clip end (unless holdLastFrame).
+                    if (!mDesc.holdLastFrame && mPhase != Phase::Out && mTime >= duration - mDesc.blendOutSec)
                     {
                         BeginOut();
                         const float rate = mDesc.playRate > 0.0f ? mDesc.playRate : 1.0f;
@@ -127,7 +128,7 @@ namespace RAnimation
                 case Phase::Finished:
                     break;
             }
-            if (!mDesc.loop && duration > 0.0f && mTime >= duration && mDesc.blendOutSec <= 0.0f)
+            if (!mDesc.loop && !mDesc.holdLastFrame && duration > 0.0f && mTime >= duration && mDesc.blendOutSec <= 0.0f)
             {
                 mWeight = 0.0f;
                 mPhase = Phase::Finished;

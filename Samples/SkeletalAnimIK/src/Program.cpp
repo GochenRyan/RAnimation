@@ -10,6 +10,7 @@
 #include <Editor/LevelSelfTest.h>
 #include <Behavior/BehaviorSelfTest.h>
 #include <Behavior/BehaviorTestAssets.h>
+#include <IK/IKSelfTest.h>
 #include <Tools/CameraSelfTest.h>
 
 using namespace RAnimation;
@@ -58,7 +59,11 @@ int main(int argc, char* argv[])
         if (arg == "--selftest")
         {
             return RunStateMachineSelfTests() + RunCollisionSelfTests() + RunLevelSelfTests() + RunBehaviorSelfTests() +
-                   RunCameraSelfTests();
+                   RunCameraSelfTests() + RunIKSelfTests();
+        }
+        else if (arg == "--ik-selftest")
+        {
+            return RunIKSelfTests();
         }
         else if (arg == "--camera-selftest")
         {

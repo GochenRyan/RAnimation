@@ -30,6 +30,7 @@ namespace RAnimation
     private:
         AnimGraphInstance& mInstance;
         std::vector<HybridSample> mSamples;
+        size_t mLastSlotCount = 0;
         std::string mError;
     };
 } // namespace RAnimation

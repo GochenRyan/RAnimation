@@ -650,8 +650,8 @@ namespace
 
             const auto nameIt = clip.find("name");
             const auto fileIt = clip.find("file");
-            const auto startIt = clip.find("start");
-            const auto endIt = clip.find("end");
+            const auto startIt = clip.find("start") != clip.end() ? clip.find("start") : clip.find("startFrame");
+            const auto endIt = clip.find("end") != clip.end() ? clip.find("end") : clip.find("endFrame");
             if (fileIt == clip.end() || !fileIt->second.IsString())
             {
                 continue;
@@ -664,8 +664,51 @@ namespace
             const int end = endIt != clip.end() ? endIt->second.GetInt() : 0;
             const auto loopIt = clip.find("loop");
             const bool loop = loopIt != clip.end() && loopIt->second.IsBool() ? loopIt->second.GetBool() : true;
+            const auto rmIt = clip.find("hasRootMotion");
+            const bool hasRootMotion = rmIt != clip.end() && rmIt->second.IsBool() ? rmIt->second.GetBool() : false;
+            const auto maskIt = clip.find("overlayMask");
+            const std::string overlayMask = (maskIt != clip.end() && maskIt->second.IsString()) ? maskIt->second.GetString() : std::string();
 
+            std::vector<UsdAnimClipMarkerData> markers;
+            if (const auto mIt = clip.find("markers"); mIt != clip.end() && mIt->second.IsArray())
+            {
+                for (const JsValue& mv : mIt->second.GetJsArray())
+                {
+                    if (!mv.IsObject()) continue;
+                    const JsObject mo = mv.GetJsObject();
+                    UsdAnimClipMarkerData md;
+                    if (const auto fIt = mo.find("frame"); fIt != mo.end() && fIt->second.IsInt())
+                    {
+                        md.frame = fIt->second.GetInt();
+                    }
+                    if (const auto tIt = mo.find("timeSec"); tIt != mo.end() && tIt->second.IsReal())
+                    {
+                        md.timeSec = static_cast<float>(tIt->second.GetReal());
+                    }
+                    else if (const auto tIt2 = mo.find("timeSec"); tIt2 != mo.end() && tIt2->second.IsInt())
+                    {
+                        md.timeSec = static_cast<float>(tIt2->second.GetInt());
+                    }
+                    if (const auto nIt = mo.find("name"); nIt != mo.end() && nIt->second.IsString())
+                    {
+                        md.name = nIt->second.GetString();
+                    }
+                    if (!md.name.empty())
+                    {
+                        markers.push_back(std::move(md));
+                    }
+                }
+            }
+
+            const size_t beforeCount = out.animClips.size();
             loadClip(assetDir, name, file, start, end, loop, jointToName, out);
+            if (out.animClips.size() > beforeCount)
+            {
+                UsdAnimClipData& added = out.animClips.back();
+                added.hasRootMotion = hasRootMotion;
+                added.overlayMask = overlayMask;
+                added.markers = std::move(markers);
+            }
         }
     }
 

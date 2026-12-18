@@ -64,5 +64,6 @@ namespace RAnimation
 
         float DeltaTime = 0.0f;
         float Weight = 1.0f;
+        bool WeightOnly = false; // true during diamond-DAG duplicate-visit weight propagation (dt == 0, no clock advance)
     };
 } // namespace RAnimation

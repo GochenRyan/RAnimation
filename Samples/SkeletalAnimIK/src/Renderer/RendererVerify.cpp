@@ -11,6 +11,7 @@
 #include <AnimGraph/AnimGraphInstance.h>
 #include <AnimGraph/AnimationSystem.h>
 #include <AnimGraph/HybridWork.h>
+#include <IK/IKMath.h>
 #include <Model/Model.h>
 #include <Model/ModelAndInstanceData.h>
 #include <Model/ModelInstance.h>
@@ -200,6 +201,7 @@ bool Renderer::VerifyBoneMatrices(ModelAndInstanceData& scene, int instanceIndex
             float timeSec = 0.0f;
             float weight = 0.0f;
             int maskRow = -1; // local row in work->maskRows
+            uint8_t channel = 0; // 0 = Base, 1 = Additive, 2 = Ref
         };
         std::vector<MirrorTerm> terms;
         const HybridWorkCpu* work = nullptr;
@@ -217,14 +219,14 @@ bool Renderer::VerifyBoneMatrices(ModelAndInstanceData& scene, int instanceIndex
             const uint32_t clip = std::min<uint32_t>(instance->GetEffectiveTrackClip(), clipCount - 1);
             const int bucket = AnimationSystem::TrackBucket(instance->GetEffectiveTrackPhase(), phases);
             const float t = AnimationSystem::TrackClipTimeSec(*model->GetAnimClips()[clip], bucket, phases, scene.miTrackGlobalTimeSec);
-            terms.push_back({false, clip, t, 1.0f});
+            terms.push_back({false, clip, t, 1.0f, -1, 0u});
         }
         else if (AnimGraphInstance* graph = instance->GetGraph(); graph != nullptr && graph->Usable() && !graph->Work().terms.empty())
         {
             work = &graph->Work();
             for (const HybridTermCpu& t : work->terms)
             {
-                terms.push_back({t.bSlot, t.index, t.timeSec, t.weight, t.maskRow});
+                terms.push_back({t.bSlot, t.index, t.timeSec, t.weight, t.maskRow, t.channel});
             }
         }
 
@@ -240,11 +242,22 @@ bool Renderer::VerifyBoneMatrices(ModelAndInstanceData& scene, int instanceIndex
             std::vector<glm::quat> reference(nodeCount, glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
             std::vector<bool> first(nodeCount, true);
             std::vector<float> wsum(nodeCount, 0.0f);
-            for (Transform& t : mirror)
+
+            std::vector<Transform> addAcc(nodeCount);
+            std::vector<glm::quat> addRefQ(nodeCount, glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+            std::vector<bool> firstAdd(nodeCount, true);
+            std::vector<float> wsumAdd(nodeCount, 0.0f);
+
+            std::vector<Transform> refAcc(nodeCount);
+            std::vector<glm::quat> refRefQ(nodeCount, glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+            std::vector<bool> firstRef(nodeCount, true);
+            std::vector<float> wsumRef(nodeCount, 0.0f);
+
+            for (uint32_t n = 0; n < nodeCount; ++n)
             {
-                t.T = glm::vec3(0.0f);
-                t.S = glm::vec3(0.0f);
-                t.R = glm::quat(0.0f, 0.0f, 0.0f, 0.0f);
+                mirror[n].T = addAcc[n].T = refAcc[n].T = glm::vec3(0.0f);
+                mirror[n].S = addAcc[n].S = refAcc[n].S = glm::vec3(0.0f);
+                mirror[n].R = addAcc[n].R = refAcc[n].R = glm::quat(0.0f, 0.0f, 0.0f, 0.0f);
             }
             std::vector<TrsNodeTransform> sampled(nodeCount);
             for (const MirrorTerm& term : terms)
@@ -266,25 +279,42 @@ bool Renderer::VerifyBoneMatrices(ModelAndInstanceData& scene, int instanceIndex
                         v.R = sampled[n].R;
                         v.S = sampled[n].S;
                     }
-                    if (first[n])
-                    {
-                        reference[n] = v.R;
-                        first[n] = false;
-                    }
-                    const glm::quat aligned = glm::dot(reference[n], v.R) < 0.0f ? -v.R : v.R;
                     float w = term.weight;
                     if (term.maskRow >= 0 && work != nullptr &&
                         static_cast<size_t>(term.maskRow) * nodeCount + n < work->maskRows.size())
                     {
                         w *= work->maskRows[static_cast<size_t>(term.maskRow) * nodeCount + n];
                     }
-                    mirror[n].T += v.T * w;
-                    mirror[n].S += v.S * w;
-                    mirror[n].R += aligned * w;
-                    wsum[n] += w;
+                    if (term.channel == 1u)
+                    {
+                        if (firstAdd[n]) { addRefQ[n] = v.R; firstAdd[n] = false; }
+                        const glm::quat aligned = glm::dot(addRefQ[n], v.R) < 0.0f ? -v.R : v.R;
+                        addAcc[n].T += v.T * w;
+                        addAcc[n].S += v.S * w;
+                        addAcc[n].R += aligned * w;
+                        wsumAdd[n] += w;
+                    }
+                    else if (term.channel == 2u)
+                    {
+                        if (firstRef[n]) { refRefQ[n] = v.R; firstRef[n] = false; }
+                        const glm::quat aligned = glm::dot(refRefQ[n], v.R) < 0.0f ? -v.R : v.R;
+                        refAcc[n].T += v.T * w;
+                        refAcc[n].S += v.S * w;
+                        refAcc[n].R += aligned * w;
+                        wsumRef[n] += w;
+                    }
+                    else
+                    {
+                        if (first[n]) { reference[n] = v.R; first[n] = false; }
+                        const glm::quat aligned = glm::dot(reference[n], v.R) < 0.0f ? -v.R : v.R;
+                        mirror[n].T += v.T * w;
+                        mirror[n].S += v.S * w;
+                        mirror[n].R += aligned * w;
+                        wsum[n] += w;
+                    }
                 }
             }
-            // Same per-node division by the weight sum as the kernel (a safety net: Flatten already sums to 1).
+            // Same per-node division by the weight sum + Local AdditiveBlend as hybrid_eval.cs.hlsl.
             for (uint32_t n = 0; n < nodeCount; ++n)
             {
                 Transform& t = mirror[n];
@@ -293,11 +323,40 @@ bool Renderer::VerifyBoneMatrices(ModelAndInstanceData& scene, int instanceIndex
                     t.T = glm::vec3(0.0f);
                     t.S = glm::vec3(1.0f);
                     t.R = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
-                    continue;
                 }
-                t.T /= wsum[n];
-                t.S /= wsum[n];
-                t.R = glm::normalize(t.R);
+                else
+                {
+                    t.T /= wsum[n];
+                    t.S /= wsum[n];
+                    t.R = glm::normalize(t.R);
+                }
+
+                if (!firstAdd[n] && wsumAdd[n] > 1e-4f)
+                {
+                    const glm::vec3 aT = addAcc[n].T / wsumAdd[n];
+                    const glm::vec3 aS = addAcc[n].S / wsumAdd[n];
+                    const glm::quat aR = glm::normalize(addAcc[n].R);
+                    glm::vec3 rT(0.0f);
+                    glm::vec3 rS(1.0f);
+                    glm::quat rR(1.0f, 0.0f, 0.0f, 0.0f);
+                    if (!firstRef[n] && wsumRef[n] > 1e-4f)
+                    {
+                        rT = refAcc[n].T / wsumRef[n];
+                        rS = refAcc[n].S / wsumRef[n];
+                        rR = glm::normalize(refAcc[n].R);
+                    }
+                    const float alpha = std::clamp(wsumAdd[n], 0.0f, 1.0f);
+                    t.T += (aT - rT) * alpha;
+                    t.S *= glm::mix(glm::vec3(1.0f), aS / glm::max(rS, glm::vec3(1e-4f)), alpha);
+                    glm::quat deltaR = glm::normalize(glm::inverse(rR) * aR);
+                    if (deltaR.w < 0.0f) deltaR = -deltaR;
+                    const glm::quat scaledDelta = glm::normalize(glm::slerp(glm::quat(1.0f, 0.0f, 0.0f, 0.0f), deltaR, alpha));
+                    t.R = glm::normalize(t.R * scaledDelta);
+                }
+            }
+            if (work != nullptr && work->hasGpuIk)
+            {
+                EvaluateGpuIKWorkCpuMirror(model->GetNodeParentIndices(), model->GetBindPose(), work->gpuIk, mirror.data());
             }
             compare(mirror, out.mirrorPositionError, out.mirrorElementError);
             out.hasMirror = true;

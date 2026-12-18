@@ -70,14 +70,24 @@ namespace RAnimation
         float radius = 0.0f; // ranim:radius, metres, never scaled by the prim transform
     };
 
+    struct StaticIKStation
+    {
+        std::string name;        // prim name (e.g. Station04_Cup)
+        std::string path;
+        std::string stationType; // ranim:ikStation (e.g. HandIK_Cup, HandIK_Vault)
+        glm::vec3 position = glm::vec3(0.0f);
+        glm::vec3 forward = glm::vec3(0.0f, 0.0f, -1.0f);
+    };
+
     struct LevelStatics
     {
         std::vector<StaticCollider> colliders;
         std::vector<StaticZone> zones;
         std::vector<StaticMarker> markers;
+        std::vector<StaticIKStation> ikStations;
         std::vector<std::string> warnings; // naming / attribute mismatches found while reading
 
-        bool Empty() const { return colliders.empty() && zones.empty() && markers.empty(); }
+        bool Empty() const { return colliders.empty() && zones.empty() && markers.empty() && ikStations.empty(); }
         // Smallest zone containing the point (nested zones report the inner one), or nullptr.
         const StaticZone* ZoneAt(const glm::vec3& point) const;
         // Waypoints of one route ordered by index.

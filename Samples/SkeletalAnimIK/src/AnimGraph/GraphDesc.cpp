@@ -5,12 +5,14 @@ namespace RAnimation
     bool IsGpuCapableNodeType(const std::string& type)
     {
         return type == "Root" || type == "ClipPlayer" || type == "TwoWayBlend" || type == "BlendSpace1D" ||
-               type == "LayeredBlend" || type == "CrossfadeSelect" || type == "BlendSpace2D" || type == "AnimSlot";
+               type == "LayeredBlend" || type == "CrossfadeSelect" || type == "BlendSpace2D" || type == "AnimSlot" ||
+               type == "AdditiveBlend" ||
+               type == "IKChain" || type == "LookAt" || type == "TwistSolver";
     }
 
     bool IsKnownNodeType(const std::string& type)
     {
-        return IsGpuCapableNodeType(type) || type == "SaveCachedPose" || type == "UseCachedPose" || type == "CpuOnly";
+        return IsGpuCapableNodeType(type) || type == "FullBodyIK" || type == "SaveCachedPose" || type == "UseCachedPose" || type == "CpuOnly";
     }
 
     std::vector<int> FoldCpuOnly(GraphDesc& desc)
@@ -73,7 +75,7 @@ namespace RAnimation
         return remap;
     }
 
-    GraphDesc MakeSingleClipGraphDesc(int clipIndex, float playRate, bool looping)
+    GraphDesc MakeSingleClipGraphDesc(int clipIndex, float playRate, bool looping, bool withIk)
     {
         GraphDesc desc;
         NodeDesc clip;
@@ -81,11 +83,46 @@ namespace RAnimation
         clip.ClipIndex = clipIndex;
         clip.PlayRate = playRate;
         clip.bLooping = looping;
-        const int clipId = desc.AddNode(clip);
+        int curId = desc.AddNode(clip);
+
+        if (withIk)
+        {
+            auto addIkChain = [&](const char* name, const char* chain, const char* target)
+            {
+                NodeDesc n;
+                n.Type = "IKChain";
+                n.Name = name;
+                n.ChainName = chain;
+                n.TargetName = target;
+                n.IKAlpha = 1.0f;
+                n.Inputs.emplace_back("Source", curId);
+                curId = desc.AddNode(n);
+            };
+            addIkChain("IK_LeftLeg", "LeftLeg", "FootL");
+            addIkChain("IK_RightLeg", "RightLeg", "FootR");
+            addIkChain("IK_LeftArm", "LeftArm", "HandL");
+            addIkChain("IK_RightArm", "RightArm", "HandR");
+
+            NodeDesc look;
+            look.Type = "LookAt";
+            look.Name = "IK_LookAt";
+            look.ChainName = "LookAt";
+            look.TargetName = "LookAt";
+            look.IKAlpha = 1.0f;
+            look.Inputs.emplace_back("Source", curId);
+            curId = desc.AddNode(look);
+
+            NodeDesc twist;
+            twist.Type = "TwistSolver";
+            twist.Name = "IK_Twist";
+            twist.IKAlpha = 1.0f;
+            twist.Inputs.emplace_back("Source", curId);
+            curId = desc.AddNode(twist);
+        }
 
         NodeDesc root;
         root.Type = "Root";
-        root.Inputs.emplace_back("Result", clipId);
+        root.Inputs.emplace_back("Result", curId);
         desc.OutputNode = desc.AddNode(root);
         return desc;
     }

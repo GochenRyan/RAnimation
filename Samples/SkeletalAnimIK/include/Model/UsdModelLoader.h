@@ -45,12 +45,22 @@ namespace RAnimation
         AnimBehaviour postState = AnimBehaviour::Default;
     };
 
+    struct UsdAnimClipMarkerData
+    {
+        int frame = 0;
+        float timeSec = 0.0f;
+        std::string name;
+    };
+
     struct UsdAnimClipData
     {
         std::string name;
         float duration = 0.0f;       // in ticks/frames
         float ticksPerSecond = 0.0f; // frames per second
         bool loop = true;            // clips json "loop" (editor default only; runtime looping is a graph-node property)
+        bool hasRootMotion = false;
+        std::string overlayMask;
+        std::vector<UsdAnimClipMarkerData> markers;
         std::vector<UsdAnimChannelData> channels;
     };
 

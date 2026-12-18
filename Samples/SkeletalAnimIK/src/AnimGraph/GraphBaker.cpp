@@ -28,6 +28,10 @@ namespace RAnimation
             {
                 return {"Base", "Layer"};
             }
+            if (d.Type == "AdditiveBlend")
+            {
+                return {"Base", "Additive", "Ref"};
+            }
             if (d.Type == "AnimSlot")
             {
                 return {"Base"};
@@ -68,7 +72,8 @@ namespace RAnimation
                 }
                 return pins;
             }
-            if (d.Type == "SaveCachedPose" || d.Type == "CpuOnly")
+            if (d.Type == "SaveCachedPose" || d.Type == "CpuOnly" || d.Type == "IKChain" ||
+                d.Type == "LookAt" || d.Type == "FullBodyIK" || d.Type == "TwistSolver")
             {
                 return {"Source"};
             }
@@ -158,6 +163,10 @@ namespace RAnimation
             {
                 errors.push_back(where + ": both A and B must be connected");
             }
+            if (d.Type == "AdditiveBlend" && (!connected("Base") || !connected("Additive")))
+            {
+                errors.push_back(where + ": both Base and Additive must be connected");
+            }
             if (d.Type == "BlendSpace1D")
             {
                 bool any = false;
@@ -192,6 +201,11 @@ namespace RAnimation
             if (d.Type == "ClipPlayer" && clipCount >= 0 && (d.ClipIndex < 0 || d.ClipIndex >= clipCount))
             {
                 errors.push_back(fmt::format("{}: clip index {} out of range (model has {} clips)", where, d.ClipIndex, clipCount));
+            }
+            if ((d.Type == "IKChain" || d.Type == "LookAt" || d.Type == "FullBodyIK" || d.Type == "TwistSolver") &&
+                !connected("Source"))
+            {
+                errors.push_back(where + ": Source is not connected");
             }
             if (d.Type == "SaveCachedPose")
             {
@@ -404,6 +418,13 @@ namespace RAnimation
             node->BlendDepth = std::max(0, d.BlendDepth);
             return node;
         }
+        if (d.Type == "AdditiveBlend")
+        {
+            auto node = std::make_unique<AdditiveBlend>();
+            node->Alpha = d.Param;
+            node->bMeshSpace = (d.AdditiveSpace == "MeshSpace");
+            return node;
+        }
         if (d.Type == "SaveCachedPose")
         {
             auto node = std::make_unique<SaveCachedPose>();
@@ -414,6 +435,37 @@ namespace RAnimation
         {
             auto node = std::make_unique<UseCachedPose>();
             node->CacheName = d.CacheName;
+            return node;
+        }
+        if (d.Type == "IKChain")
+        {
+            auto node = std::make_unique<IKChainNode>();
+            node->ChainName = d.ChainName;
+            node->TargetName = d.TargetName;
+            node->SolverOverride = d.SolverName;
+            node->Alpha = d.IKAlpha;
+            return node;
+        }
+        if (d.Type == "LookAt")
+        {
+            auto node = std::make_unique<LookAtNode>();
+            node->ChainName = d.ChainName.empty() ? "LookAt" : d.ChainName;
+            node->TargetName = d.TargetName.empty() ? "LookAt" : d.TargetName;
+            node->Alpha = d.IKAlpha;
+            return node;
+        }
+        if (d.Type == "FullBodyIK")
+        {
+            auto node = std::make_unique<FullBodyIKNode>();
+            node->ChainName = d.ChainName;
+            node->SolverOverride = d.SolverName;
+            node->Alpha = d.IKAlpha;
+            return node;
+        }
+        if (d.Type == "TwistSolver")
+        {
+            auto node = std::make_unique<TwistSolverNode>();
+            node->Alpha = d.IKAlpha;
             return node;
         }
         return nullptr;

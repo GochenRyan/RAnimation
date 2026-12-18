@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <limits>
+#include <unordered_map>
 
 #include <fmt/base.h>
 #include <fmt/color.h>
@@ -298,6 +299,13 @@ std::shared_ptr<ModelInstance> SceneEditor::CloneInstance(std::shared_ptr<ModelI
         agent->possessed = false;
     }
     newInstance->SetAgentConfig(agent);
+    std::optional<PropConfig> clonedProp = instance->GetPropConfig();
+    if (clonedProp)
+    {
+        // A cloned prop should not hijack the original parent (e.g. cloned DoorLever must not bind to original DoorLeaf).
+        clonedProp->parentEntity = kInvalidEntityId;
+    }
+    newInstance->SetPropConfig(std::move(clonedProp));
 
     mEditor.Execute(std::make_unique<FunctionalCommand>(
             "Clone Instance",
@@ -336,6 +344,7 @@ SceneEditor::ImportResult SceneEditor::ImportScene(const ImportedScene& scene)
     };
 
     bool possessedSeen = false;
+    std::unordered_map<EntityId, EntityId> importedIdMap;
     for (const ImportedSceneInstance& imp : scene.instances)
     {
         std::shared_ptr<Model> model = findOrLoad(imp.assetPath);
@@ -352,10 +361,14 @@ SceneEditor::ImportResult SceneEditor::ImportScene(const ImportedScene& scene)
         {
             ++result.newIds;
         }
-        else if (id != imp.entityId)
+        else
         {
-            ++result.reassignedIds;
-            fmt::print(stderr, fg(fmt::color::yellow), "SceneEditor: '{}' entity id {} is already in use, assigned {}\n", imp.primPath, imp.entityId, id);
+            importedIdMap[imp.entityId] = id;
+            if (id != imp.entityId)
+            {
+                ++result.reassignedIds;
+                fmt::print(stderr, fg(fmt::color::yellow), "SceneEditor: '{}' entity id {} is already in use, assigned {}\n", imp.primPath, imp.entityId, id);
+            }
         }
         instance->SetEntityId(id);
 
@@ -370,7 +383,21 @@ SceneEditor::ImportResult SceneEditor::ImportScene(const ImportedScene& scene)
             possessedSeen = true;
         }
         instance->SetAgentConfig(std::move(agent));
+        instance->SetPropConfig(imp.prop);
         newInstances.push_back(std::move(instance));
+    }
+
+    // Remap PropConfig::parentEntity when importing into a non-empty scene triggered EntityId reassignment.
+    for (const std::shared_ptr<ModelInstance>& inst : newInstances)
+    {
+        if (std::optional<PropConfig> prop = inst->GetPropConfig(); prop && prop->parentEntity != kInvalidEntityId)
+        {
+            if (auto it = importedIdMap.find(prop->parentEntity); it != importedIdMap.end())
+            {
+                prop->parentEntity = it->second;
+                inst->SetPropConfig(std::move(prop));
+            }
+        }
     }
 
     for (const ImportedStaticLayer& imported : scene.staticLayers)

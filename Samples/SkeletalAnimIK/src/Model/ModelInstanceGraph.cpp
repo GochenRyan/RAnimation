@@ -66,7 +66,7 @@ AnimGraphInstance* ModelInstance::EnsureGraph(EvalMode mode, float trackGlobalTi
         const float rate = mInstanceSettings.mAnimSpeedFactor;
         if (!mImplicitAsset || mImplicitClip != clip || mImplicitRate != rate)
         {
-            mImplicitAsset = AnimGraphAsset::MakeSingleClip(clip, rate, true);
+            mImplicitAsset = AnimGraphAsset::MakeSingleClip(clip, rate, true, mModel->HasIKRig());
             mImplicitClip = clip;
             mImplicitRate = rate;
             mGraphDirty = true;

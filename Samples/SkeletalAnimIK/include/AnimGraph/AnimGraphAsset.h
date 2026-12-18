@@ -35,6 +35,6 @@ namespace RAnimation
         void Finalize();
 
         static std::shared_ptr<AnimGraphAsset> LoadFromFile(const std::string& path, std::string& outError);
-        static std::shared_ptr<AnimGraphAsset> MakeSingleClip(int clipIndex, float playRate, bool looping);
+        static std::shared_ptr<AnimGraphAsset> MakeSingleClip(int clipIndex, float playRate, bool looping, bool withIk = false);
     };
 } // namespace RAnimation

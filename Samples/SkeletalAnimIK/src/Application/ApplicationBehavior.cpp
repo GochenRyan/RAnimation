@@ -45,6 +45,8 @@ void Application::initBehavior()
     mCharacterSystem.globalBlackboard = &mBehaviorSystem.Global();
     mCharacterSystem.SetBrainFactory([this](const AgentConfig& config, EntityId self, std::string& outError)
                                      { return mBehaviorSystem.CreateBrain(config, self, outError); });
+    mCharacterSystem.isExternalRootControlled = [this](const ModelInstance& inst)
+    { return mIKInteractionSystem.IsControllingRoot(inst); };
     mBehaviorSystem.wake = [this](EntityId id) { mCharacterSystem.WakeNextFrame(id); };
     mUserInterface.SetBehaviorSystem(&mBehaviorSystem);
     mUserInterface.SetCheckpointHooks([this](const std::string& slot) { RequestCheckpointSave(slot); },

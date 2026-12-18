@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <string>
 
+#include <glm/vec3.hpp>
+
 namespace RAnimation
 {
     // Stable instance identity. Survives scene USD round trips (customData ranim:entityId), so blackboard
@@ -24,5 +26,21 @@ namespace RAnimation
         bool possessed = false;        // the player controls this agent when the level starts (at most one)
 
         bool operator==(const AgentConfig&) const = default;
+    };
+
+    // Per-instance dynamic interactive prop metadata authored in the level (customData ranim:prop).
+    // Bound at runtime by IKInteractionSystem to drive real StaticMeshDrawPass ModelInstances.
+    struct PropConfig
+    {
+        std::string kind;        // "Cup" | "DoorLeaf" | "DoorLever" | "CarryCase"
+        std::string stationType; // "HandIK_Cup" | "HandIK_DoorHandle" | "TwoHandIK_Case"
+        glm::vec3 gripOffsetLocalR = glm::vec3(0.0f);
+        glm::vec3 gripOffsetLocalL = glm::vec3(0.0f);
+        glm::vec3 parentLocalOffset = glm::vec3(0.0f); // local offset from parent prop pivot (e.g. DoorLever on DoorLeaf)
+        EntityId parentEntity = kInvalidEntityId;      // linked parent prop entityId (e.g. DoorLeaf)
+        bool twoHanded = false;
+        bool attachable = true;
+
+        bool operator==(const PropConfig&) const = default;
     };
 } // namespace RAnimation

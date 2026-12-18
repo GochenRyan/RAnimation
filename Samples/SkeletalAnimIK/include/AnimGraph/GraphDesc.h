@@ -25,6 +25,11 @@ namespace RAnimation
         std::string SlotName;                              // AnimSlot (ranim:slotName)
         std::string MaskRoot;                              // LayeredBlend: node whose subtree the layer covers (ranim:maskRoot)
         int BlendDepth = 0;                                // LayeredBlend: generations that ramp in (ranim:blendDepth)
+        std::string AdditiveSpace = "Local";               // AdditiveBlend: "Local" or "MeshSpace" (ranim:additiveSpace)
+        std::string ChainName;                             // IKChain / LookAt / FullBodyIK (ranim:chainName)
+        std::string TargetName;                            // IKChain / LookAt target key in IKTargetContext (ranim:targetName)
+        std::string SolverName;                            // Optional solver override (ranim:solver)
+        float IKAlpha = 1.0f;                              // IK node blend weight [0..1] (ranim:ikAlpha)
         std::vector<float> SamplePositions;                // BlendSpace1D, ascending
         std::vector<float> SamplePositions2;               // BlendSpace2D: x0, y0, x1, y1, ... (ranim:samplePositions2)
         float Param2 = 0.0f;                               // BlendSpace2D.InputY (ranim:param2); Param is InputX
@@ -82,6 +87,6 @@ namespace RAnimation
     // old-index -> new-index map (-1 for removed nodes) so editors can map runtime results back.
     std::vector<int> FoldCpuOnly(GraphDesc& desc);
 
-    // The implicit graph used by instances without an authored graph: ClipPlayer -> Root.
-    GraphDesc MakeSingleClipGraphDesc(int clipIndex, float playRate, bool looping);
+    // The implicit graph used by instances without an authored graph: ClipPlayer -> [optional IK chain] -> Root.
+    GraphDesc MakeSingleClipGraphDesc(int clipIndex, float playRate, bool looping, bool withIk = false);
 } // namespace RAnimation

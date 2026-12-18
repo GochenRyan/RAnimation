@@ -42,7 +42,7 @@ def Xform "Scene" (
                 uint64 entityId = 1
             }
         }
-        prepend references = @../../SkeletalAnimControls/ual_mannequin/UAL_Mannequin.asset.usda@
+        prepend references = @../characters/ual_mannequin/UAL_Mannequin.asset.usda@
     )
     {
         double3 xformOp:translate = (-5.0, 0.0, 5.0)

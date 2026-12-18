@@ -23,11 +23,12 @@ namespace RAnimation
             return plan;
         }
 
-        // 1) Any node that cannot run on the GPU (type or bForceCpu) is CPU.
+        // 1) Any node that cannot run on the GPU (type, bForceCpu, or MeshSpace AdditiveBlend) is CPU.
         for (int i = 0; i < n; ++i)
         {
             const NodeDesc& d = desc.Nodes[static_cast<size_t>(i)];
-            if (!IsGpuCapableNodeType(d.Type) || d.bForceCpu)
+            const bool meshAdditive = (d.Type == "AdditiveBlend" && d.AdditiveSpace == "MeshSpace");
+            if (!IsGpuCapableNodeType(d.Type) || d.bForceCpu || meshAdditive)
             {
                 plan.Sides[static_cast<size_t>(i)] = NodeSide::Cpu;
             }
@@ -35,25 +36,80 @@ namespace RAnimation
         // Root is always GPU (an all-CPU graph becomes a single slot term feeding Root).
         plan.Sides[static_cast<size_t>(desc.OutputNode)] = NodeSide::Gpu;
 
-        // 2) CPU propagates upstream: the CPU evaluates a CPU node's whole subtree.
-        bool changed = true;
-        while (changed)
+        auto propagateCpuUpstream = [&]()
         {
-            changed = false;
-            for (int i = 0; i < n; ++i)
+            bool changed = true;
+            while (changed)
             {
-                if (plan.Sides[static_cast<size_t>(i)] != NodeSide::Cpu)
+                changed = false;
+                for (int i = 0; i < n; ++i)
                 {
-                    continue;
-                }
-                for (const auto& [pin, src] : desc.Nodes[static_cast<size_t>(i)].Inputs)
-                {
-                    if (src >= 0 && src < n && plan.Sides[static_cast<size_t>(src)] == NodeSide::Gpu && src != desc.OutputNode)
+                    if (plan.Sides[static_cast<size_t>(i)] != NodeSide::Cpu)
                     {
-                        plan.Sides[static_cast<size_t>(src)] = NodeSide::Cpu;
-                        changed = true;
+                        continue;
+                    }
+                    for (const auto& [pin, src] : desc.Nodes[static_cast<size_t>(i)].Inputs)
+                    {
+                        if (src >= 0 && src < n && plan.Sides[static_cast<size_t>(src)] == NodeSide::Gpu && src != desc.OutputNode)
+                        {
+                            plan.Sides[static_cast<size_t>(src)] = NodeSide::Cpu;
+                            changed = true;
+                        }
                     }
                 }
+            }
+        };
+
+        // 2) CPU propagates upstream: the CPU evaluates a CPU node's whole subtree.
+        propagateCpuUpstream();
+
+        // 2b) Single-channel GPU AdditiveBlend rule (Decision A):
+        //     The hybrid kernel carries one global (Add, Ref) accumulator pair. Keep at most one top-level
+        //     local-space AdditiveBlend on the GPU; any chained (upstream/sibling) or nested (inside Add/Ref)
+        //     AdditiveBlend automatically falls back to CPU so results match A-tier exactly.
+        {
+            int gpuAdditiveOwner = -1;
+            std::vector<uint8_t> seen(static_cast<size_t>(n), 0u);
+            bool demotedAny = false;
+            std::function<void(int, bool)> enforceSingleGpuAdditive = [&](int id, bool inAddOrRef)
+            {
+                if (id < 0 || id >= n || plan.Sides[static_cast<size_t>(id)] == NodeSide::Cpu)
+                {
+                    return;
+                }
+                const uint8_t mask = inAddOrRef ? 2u : 1u;
+                if ((seen[static_cast<size_t>(id)] & mask) != 0u)
+                {
+                    return;
+                }
+                seen[static_cast<size_t>(id)] |= mask;
+
+                const NodeDesc& d = desc.Nodes[static_cast<size_t>(id)];
+                if (d.Type == "AdditiveBlend")
+                {
+                    if (inAddOrRef || (gpuAdditiveOwner >= 0 && gpuAdditiveOwner != id))
+                    {
+                        plan.Sides[static_cast<size_t>(id)] = NodeSide::Cpu;
+                        demotedAny = true;
+                        return;
+                    }
+                    gpuAdditiveOwner = id;
+                    for (const auto& [pin, src] : d.Inputs)
+                    {
+                        const bool childAddOrRef = (pin == "Additive" || pin == "Ref");
+                        enforceSingleGpuAdditive(src, inAddOrRef || childAddOrRef);
+                    }
+                    return;
+                }
+                for (const auto& [pin, src] : d.Inputs)
+                {
+                    enforceSingleGpuAdditive(src, inAddOrRef);
+                }
+            };
+            enforceSingleGpuAdditive(desc.OutputNode, false);
+            if (demotedAny)
+            {
+                propagateCpuUpstream();
             }
         }
 
@@ -109,12 +165,31 @@ namespace RAnimation
 
     namespace
     {
+        void RecordIkVisit(std::vector<GpuIKNodeVisit>* visits, const AnimNode* node, float weight)
+        {
+            if (visits == nullptr || node == nullptr || weight <= TwoWayBlend::kSmallestRelevantWeight)
+            {
+                return;
+            }
+            for (GpuIKNodeVisit& v : *visits)
+            {
+                if (v.node == node)
+                {
+                    v.weight = std::min(1.0f, v.weight + weight);
+                    return;
+                }
+            }
+            visits->push_back({node, std::clamp(weight, 0.0f, 1.0f)});
+        }
+
         bool Flatten(const AnimGraphInstance& instance,
                      int nodeId,
                      float weight,
                      int maskRow,
+                     uint8_t channel,
                      std::vector<HybridSample>& out,
                      std::vector<float>& maskRows,
+                     std::vector<GpuIKNodeVisit>* ikVisits,
                      std::string& outError,
                      int depth)
         {
@@ -143,7 +218,7 @@ namespace RAnimation
                     outError = fmt::format("CPU node {} has no upload slot", nodeId);
                     return false;
                 }
-                out.push_back({true, slot, weight, 0.0f, maskRow});
+                out.push_back({true, slot, weight, 0.0f, maskRow, channel});
                 return true;
             }
 
@@ -154,11 +229,11 @@ namespace RAnimation
                     outError = "Root.Result is not connected";
                     return false;
                 }
-                return Flatten(instance, root->Result.LinkID, weight, maskRow, out, maskRows, outError, depth + 1);
+                return Flatten(instance, root->Result.LinkID, weight, maskRow, channel, out, maskRows, ikVisits, outError, depth + 1);
             }
             if (auto* clip = dynamic_cast<ClipPlayer*>(node))
             {
-                out.push_back({false, clip->ClipIndex, weight, clip->Time, maskRow});
+                out.push_back({false, clip->ClipIndex, weight, clip->Time, maskRow, channel});
                 return true;
             }
             if (auto* blend = dynamic_cast<TwoWayBlend*>(node))
@@ -169,8 +244,8 @@ namespace RAnimation
                     outError = fmt::format("TwoWayBlend {} has an unconnected input", nodeId);
                     return false;
                 }
-                return Flatten(instance, blend->A.LinkID, weight * (1.0f - alpha), maskRow, out, maskRows, outError, depth + 1) &&
-                       Flatten(instance, blend->B.LinkID, weight * alpha, maskRow, out, maskRows, outError, depth + 1);
+                return Flatten(instance, blend->A.LinkID, weight * (1.0f - alpha), maskRow, channel, out, maskRows, ikVisits, outError, depth + 1) &&
+                       Flatten(instance, blend->B.LinkID, weight * alpha, maskRow, channel, out, maskRows, ikVisits, outError, depth + 1);
             }
             if (auto* space = dynamic_cast<BlendSpace1D*>(node))
             {
@@ -187,11 +262,11 @@ namespace RAnimation
                 bool ok = true;
                 if (l.IsLinked())
                 {
-                    ok = Flatten(instance, l.LinkID, weight * (1.0f - frac), maskRow, out, maskRows, outError, depth + 1);
+                    ok = Flatten(instance, l.LinkID, weight * (1.0f - frac), maskRow, channel, out, maskRows, ikVisits, outError, depth + 1);
                 }
                 if (ok && high != low && h.IsLinked())
                 {
-                    ok = Flatten(instance, h.LinkID, weight * frac, maskRow, out, maskRows, outError, depth + 1);
+                    ok = Flatten(instance, h.LinkID, weight * frac, maskRow, channel, out, maskRows, ikVisits, outError, depth + 1);
                 }
                 return ok;
             }
@@ -205,7 +280,7 @@ namespace RAnimation
                 const float montageWeight = slot->MontageWeight();
                 const float baseWeight = 1.0f - montageWeight;
                 if (baseWeight > TwoWayBlend::kSmallestRelevantWeight &&
-                    !Flatten(instance, slot->Base.LinkID, weight * baseWeight, maskRow, out, maskRows, outError, depth + 1))
+                    !Flatten(instance, slot->Base.LinkID, weight * baseWeight, maskRow, channel, out, maskRows, ikVisits, outError, depth + 1))
                 {
                     return false;
                 }
@@ -213,7 +288,7 @@ namespace RAnimation
                 {
                     if (p.Weight() > TwoWayBlend::kSmallestRelevantWeight && p.Desc().clipIndex >= 0)
                     {
-                        out.push_back({false, p.Desc().clipIndex, weight * p.Weight(), p.Time(), maskRow});
+                        out.push_back({false, p.Desc().clipIndex, weight * p.Weight(), p.Time(), maskRow, channel});
                     }
                 }
                 return true;
@@ -234,7 +309,7 @@ namespace RAnimation
                     {
                         continue;
                     }
-                    if (!Flatten(instance, link.LinkID, weight * weights[k].weight, maskRow, out, maskRows, outError, depth + 1))
+                    if (!Flatten(instance, link.LinkID, weight * weights[k].weight, maskRow, channel, out, maskRows, ikVisits, outError, depth + 1))
                     {
                         return false;
                     }
@@ -253,7 +328,7 @@ namespace RAnimation
                         outError = fmt::format("CrossfadeSelect {} has no connected input {}", nodeId, idx);
                         return false;
                     }
-                    return Flatten(instance, select->Inputs[static_cast<size_t>(idx)].LinkID, weight, maskRow, out, maskRows, outError, depth + 1);
+                    return Flatten(instance, select->Inputs[static_cast<size_t>(idx)].LinkID, weight, maskRow, channel, out, maskRows, ikVisits, outError, depth + 1);
                 }
                 for (const auto& l : layers)
                 {
@@ -267,7 +342,7 @@ namespace RAnimation
                         outError = fmt::format("CrossfadeSelect {} input {} is not connected", nodeId, l.index);
                         return false;
                     }
-                    if (!Flatten(instance, link.LinkID, weight * l.weight, maskRow, out, maskRows, outError, depth + 1))
+                    if (!Flatten(instance, link.LinkID, weight * l.weight, maskRow, channel, out, maskRows, ikVisits, outError, depth + 1))
                     {
                         return false;
                     }
@@ -287,7 +362,7 @@ namespace RAnimation
                     layered->Mask.size() != nodeCount)
                 {
                     // Layer off: the base shows through unchanged, no new rows.
-                    return Flatten(instance, layered->Base.LinkID, weight, maskRow, out, maskRows, outError, depth + 1);
+                    return Flatten(instance, layered->Base.LinkID, weight, maskRow, channel, out, maskRows, ikVisits, outError, depth + 1);
                 }
                 // Two new factor rows: the parent's factor times (1 - alpha * mask) for the base path and
                 // times alpha * mask for the layer path. Scalar weights pass through unchanged.
@@ -301,8 +376,76 @@ namespace RAnimation
                     maskRows[static_cast<size_t>(baseRow) * nodeCount + n] = parent * (1.0f - m);
                     maskRows[static_cast<size_t>(layerRow) * nodeCount + n] = parent * m;
                 }
-                return Flatten(instance, layered->Base.LinkID, weight, baseRow, out, maskRows, outError, depth + 1) &&
-                       Flatten(instance, layered->Layer.LinkID, weight, layerRow, out, maskRows, outError, depth + 1);
+                return Flatten(instance, layered->Base.LinkID, weight, baseRow, channel, out, maskRows, ikVisits, outError, depth + 1) &&
+                       Flatten(instance, layered->Layer.LinkID, weight, layerRow, channel, out, maskRows, ikVisits, outError, depth + 1);
+            }
+            if (auto* additive = dynamic_cast<AdditiveBlend*>(node))
+            {
+                if (channel != 0u)
+                {
+                    outError = fmt::format("nested GPU AdditiveBlend {} inside Add/Ref channel is unsupported", nodeId);
+                    return false;
+                }
+                if (!additive->Base.IsLinked())
+                {
+                    outError = fmt::format("AdditiveBlend {} has no Base input", nodeId);
+                    return false;
+                }
+                if (!Flatten(instance, additive->Base.LinkID, weight, maskRow, channel, out, maskRows, ikVisits, outError, depth + 1))
+                {
+                    return false;
+                }
+                const float alpha = std::clamp(additive->Alpha, 0.0f, 1.0f);
+                if (alpha > TwoWayBlend::kSmallestRelevantWeight && additive->Additive.IsLinked())
+                {
+                    if (!Flatten(instance, additive->Additive.LinkID, weight * alpha, maskRow, /*channel=*/1u, out, maskRows, ikVisits, outError, depth + 1))
+                    {
+                        return false;
+                    }
+                    if (additive->Ref.IsLinked())
+                    {
+                        if (!Flatten(instance, additive->Ref.LinkID, weight * alpha, maskRow, /*channel=*/2u, out, maskRows, ikVisits, outError, depth + 1))
+                        {
+                            return false;
+                        }
+                    }
+                    else
+                    {
+                        // Sentinel Index = -1: HybridEvaluator supplies a bind-pose ref slot (zero CPU pose eval).
+                        out.push_back({false, -1, weight * alpha, 0.0f, maskRow, /*channel=*/2u});
+                    }
+                }
+                return true;
+            }
+            if (auto* ikChain = dynamic_cast<IKChainNode*>(node))
+            {
+                if (!ikChain->Source.IsLinked())
+                {
+                    outError = fmt::format("IKChain {} has no Source input", nodeId);
+                    return false;
+                }
+                RecordIkVisit(ikVisits, ikChain, weight);
+                return Flatten(instance, ikChain->Source.LinkID, weight, maskRow, channel, out, maskRows, ikVisits, outError, depth + 1);
+            }
+            if (auto* lookAt = dynamic_cast<LookAtNode*>(node))
+            {
+                if (!lookAt->Source.IsLinked())
+                {
+                    outError = fmt::format("LookAt {} has no Source input", nodeId);
+                    return false;
+                }
+                RecordIkVisit(ikVisits, lookAt, weight);
+                return Flatten(instance, lookAt->Source.LinkID, weight, maskRow, channel, out, maskRows, ikVisits, outError, depth + 1);
+            }
+            if (auto* twist = dynamic_cast<TwistSolverNode*>(node))
+            {
+                if (!twist->Source.IsLinked())
+                {
+                    outError = fmt::format("TwistSolver {} has no Source input", nodeId);
+                    return false;
+                }
+                RecordIkVisit(ikVisits, twist, weight);
+                return Flatten(instance, twist->Source.LinkID, weight, maskRow, channel, out, maskRows, ikVisits, outError, depth + 1);
             }
             outError = fmt::format("node {} ({}) cannot be flattened for the GPU", nodeId, node->TypeName());
             return false;
@@ -312,23 +455,28 @@ namespace RAnimation
     bool BuildHybridSamples(const AnimGraphInstance& instance,
                             std::vector<HybridSample>& out,
                             std::vector<float>& outMaskRows,
-                            std::string& outError)
+                            std::string& outError,
+                            std::vector<GpuIKNodeVisit>* outIkVisits)
     {
         out.clear();
         outMaskRows.clear();
         outError.clear();
+        if (outIkVisits != nullptr)
+        {
+            outIkVisits->clear();
+        }
         const BakedGraph* baked = instance.Baked();
         if (baked == nullptr || baked->RootNodeId < 0)
         {
             outError = "graph is not baked";
             return false;
         }
-        return Flatten(instance, baked->RootNodeId, 1.0f, -1, out, outMaskRows, outError, 0);
+        return Flatten(instance, baked->RootNodeId, 1.0f, -1, 0u, out, outMaskRows, outIkVisits, outError, 0);
     }
 
     void NormalizeHybrid(std::vector<HybridSample>& samples)
     {
-        // merge same source (same kind + index + time + mask row), drop zero weights; no renormalisation here
+        // merge same source (same kind + index + time + mask row + channel), drop zero weights; no renormalisation here
         std::vector<HybridSample> merged;
         for (const HybridSample& s : samples)
         {
@@ -340,7 +488,7 @@ namespace RAnimation
             for (HybridSample& m : merged)
             {
                 if (m.bExternal == s.bExternal && m.Index == s.Index && m.MaskRow == s.MaskRow &&
-                    (m.bExternal || m.TimeSec == s.TimeSec))
+                    m.Channel == s.Channel && (m.bExternal || m.TimeSec == s.TimeSec))
                 {
                     m.Weight += s.Weight;
                     found = true;
@@ -373,9 +521,23 @@ namespace RAnimation
             outError = fmt::format("graph flattens to {} GPU terms; the kernel accepts at most {} per Work", work.size(), maxTerms);
             return false;
         }
-        if (plan.NumUploadSlots > maxSlots)
+        bool needsBindRefSlot = false;
+        for (const HybridSample& s : work)
         {
-            outError = fmt::format("graph needs {} upload slots; at most {} per instance are supported", plan.NumUploadSlots, maxSlots);
+            if (!s.bExternal && s.Index < 0 && s.Channel == 2u)
+            {
+                needsBindRefSlot = true;
+                break;
+            }
+        }
+        const int totalSlots = plan.NumUploadSlots + (needsBindRefSlot ? 1 : 0);
+        if (totalSlots > maxSlots)
+        {
+            outError = fmt::format("graph needs {} upload slots ({} CPU seam + {} bind-pose ref); at most {} per instance are supported",
+                                   totalSlots,
+                                   plan.NumUploadSlots,
+                                   needsBindRefSlot ? 1 : 0,
+                                   maxSlots);
             return false;
         }
         if (work.empty())

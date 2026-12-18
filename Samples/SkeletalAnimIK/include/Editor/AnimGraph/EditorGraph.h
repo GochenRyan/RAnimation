@@ -28,6 +28,10 @@ namespace RAnimation
         int ActiveIndex = 0;                 // CrossfadeSelect
         float BlendTimeSec = 0.2f;           // CrossfadeSelect
         std::vector<std::string> InputNames; // CrossfadeSelect
+        std::string AdditiveSpace = "Local"; // AdditiveBlend ("Local" or "MeshSpace")
+        std::string ChainName;               // IKChain / LookAt / FullBodyIK
+        std::string TargetName;              // IKChain / LookAt
+        std::string SolverName;              // IKChain optional solver override
     };
 
     struct EditorLink

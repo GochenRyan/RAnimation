@@ -56,11 +56,21 @@ namespace RAnimation
     // One flattened GPU term: a CPU node on the cut becomes "slot s", a ClipPlayer becomes "clip c".
     struct HybridSample
     {
-        bool bExternal = false; // true = upload slot (CPU result), false = TRS texture
+        bool bExternal = false; // true = upload slot (CPU result), false = TRS texture (Index == -1 => bind-pose ref slot)
         int Index = 0;          // slot index or clip index
         float Weight = 0.0f;
         float TimeSec = 0.0f;   // texture terms: wrapped/clamped clip time
         int MaskRow = -1;       // row of per-node factors in the mask table (-1 = none); see LayeredBlend
+        uint8_t Channel = 0;    // 0 = Base, 1 = Additive, 2 = Additive Ref
+    };
+
+    class AnimNode;
+
+    // IK node visited while flattening a B-tier GPU graph, with its accumulated branch weight (Decision 3A).
+    struct GpuIKNodeVisit
+    {
+        const AnimNode* node = nullptr;
+        float weight = 0.0f;
     };
 
     // Flattens the GPU half from Root using the baked nodes' current state (ClipPlayer::Time, blend
@@ -70,7 +80,8 @@ namespace RAnimation
     bool BuildHybridSamples(const AnimGraphInstance& instance,
                             std::vector<HybridSample>& out,
                             std::vector<float>& outMaskRows,
-                            std::string& outError);
+                            std::string& outError,
+                            std::vector<GpuIKNodeVisit>* outIkVisits = nullptr);
 
     // Merge terms with the same source and mask row, drop zero weights. No normalisation: Flatten already
     // conserves weight (LayeredBlend splits the parent row into complementary rows, so every node sums to

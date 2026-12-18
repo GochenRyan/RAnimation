@@ -453,14 +453,15 @@ namespace RAnimation
                                 {
                                     term.maskRow = maskBase[static_cast<size_t>(t.maskRow)] + 1u;
                                 }
+                                const uint32_t channelBits = (t.channel == 1u) ? kHybridTermAddBit : ((t.channel == 2u) ? kHybridTermRefBit : 0u);
                                 if (t.bSlot)
                                 {
                                     const uint32_t local = std::min<uint32_t>(t.index, cpuWork->slotCount > 0 ? cpuWork->slotCount - 1 : 0);
-                                    term.kindAndIndex = kHybridTermSlotBit | slotBase[local];
+                                    term.kindAndIndex = kHybridTermSlotBit | channelBits | (slotBase[local] & kHybridTermIndexMask);
                                 }
                                 else
                                 {
-                                    term.kindAndIndex = std::min(t.index, clipCount - 1) & kHybridTermIndexMask;
+                                    term.kindAndIndex = channelBits | (std::min(t.index, clipCount - 1) & kHybridTermIndexMask);
                                     term.timeSec = t.timeSec;
                                 }
                                 term.weight = t.weight;

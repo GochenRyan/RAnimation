@@ -10,6 +10,7 @@
 #include <glm/glm.hpp>
 
 #include <AnimGraph/HybridWork.h>
+#include <IK/IKTypes.h>
 #include <Model/RenderData.h>
 #include <Renderer/RenderResourceBudget.h>
 #include <Renderer/SceneResourceNames.h>
@@ -161,6 +162,17 @@ namespace RAnimation
                     sizeof(CrowdInstanceData),
                     budget.maxWorldMatrices,
                     sizeof(CrowdInstanceData),
+                    nri::BufferUsageBits::SHADER_RESOURCE,
+                    nri::MemoryLocation::HOST_UPLOAD,
+                    true};
+        }
+
+        inline BufferDesc GpuIKWork(const RenderResourceBudget& budget)
+        {
+            return {SceneResourceNames::kGpuIKWorkBuffer,
+                    sizeof(RAnimation::GpuIKInstanceWork),
+                    budget.maxWorldMatrices,
+                    sizeof(RAnimation::GpuIKInstanceWork),
                     nri::BufferUsageBits::SHADER_RESOURCE,
                     nri::MemoryLocation::HOST_UPLOAD,
                     true};

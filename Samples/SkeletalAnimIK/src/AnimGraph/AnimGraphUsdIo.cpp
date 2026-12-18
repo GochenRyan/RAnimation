@@ -107,9 +107,14 @@ namespace RAnimation
                 SetCustomAttr(prim, "ranim:playRate", SdfValueTypeNames->Float, d.PlayRate);
                 SetCustomAttr(prim, "ranim:looping", SdfValueTypeNames->Bool, d.bLooping);
             }
-            else if (d.Type == "TwoWayBlend" || d.Type == "BlendSpace1D" || d.Type == "LayeredBlend" || d.Type == "BlendSpace2D")
+            else if (d.Type == "TwoWayBlend" || d.Type == "BlendSpace1D" || d.Type == "LayeredBlend" ||
+                     d.Type == "BlendSpace2D" || d.Type == "AdditiveBlend")
             {
                 SetCustomAttr(prim, "ranim:param", SdfValueTypeNames->Float, d.Param);
+            }
+            if (d.Type == "AdditiveBlend" && !d.AdditiveSpace.empty())
+            {
+                SetCustomAttr(prim, "ranim:additiveSpace", SdfValueTypeNames->String, d.AdditiveSpace);
             }
             if (d.Type == "BlendSpace2D")
             {
@@ -143,6 +148,22 @@ namespace RAnimation
             {
                 SetCustomAttr(prim, "ranim:maskRoot", SdfValueTypeNames->String, d.MaskRoot);
                 SetCustomAttr(prim, "ranim:blendDepth", SdfValueTypeNames->Int, d.BlendDepth);
+            }
+            if (d.Type == "IKChain" || d.Type == "LookAt" || d.Type == "FullBodyIK" || d.Type == "TwistSolver")
+            {
+                if (!d.ChainName.empty())
+                {
+                    SetCustomAttr(prim, "ranim:chainName", SdfValueTypeNames->String, d.ChainName);
+                }
+                if (!d.TargetName.empty())
+                {
+                    SetCustomAttr(prim, "ranim:targetName", SdfValueTypeNames->String, d.TargetName);
+                }
+                if (!d.SolverName.empty())
+                {
+                    SetCustomAttr(prim, "ranim:solver", SdfValueTypeNames->String, d.SolverName);
+                }
+                SetCustomAttr(prim, "ranim:ikAlpha", SdfValueTypeNames->Float, d.IKAlpha);
             }
             if (d.Type == "BlendSpace1D" && !d.SamplePositions.empty())
             {
@@ -282,6 +303,11 @@ namespace RAnimation
             GetAttr(prim, "ranim:slotName", d.SlotName);
             GetAttr(prim, "ranim:maskRoot", d.MaskRoot);
             GetAttr(prim, "ranim:blendDepth", d.BlendDepth);
+            GetAttr(prim, "ranim:additiveSpace", d.AdditiveSpace);
+            GetAttr(prim, "ranim:chainName", d.ChainName);
+            GetAttr(prim, "ranim:targetName", d.TargetName);
+            GetAttr(prim, "ranim:solver", d.SolverName);
+            GetAttr(prim, "ranim:ikAlpha", d.IKAlpha);
             VtFloatArray positions;
             if (GetAttr(prim, "ranim:samplePositions", positions))
             {

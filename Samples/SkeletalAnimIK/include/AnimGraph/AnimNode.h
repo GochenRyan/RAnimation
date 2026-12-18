@@ -35,6 +35,7 @@ namespace RAnimation
 
         int NodeId = -1;
         float LastWeight = 0.0f;
+        uint64_t LastUpdateFrame = 0;
         bool bForceCpu = false;
     };
 
@@ -246,6 +247,29 @@ namespace RAnimation
         std::vector<float> Mask;  // per node, built in Initialize (BuildBoneMask)
     };
 
+    // Additive blend: out = Base + Alpha * (Additive - Ref) in Local or MeshSpace (Decision A).
+    // If Ref is unconnected, the model's bind pose serves as the reference pose.
+    // On A-tier (CPU): full Local and MeshSpace additive blending.
+    // On B-tier (GPU): flattened via HybridTerm ADD/REF bits in hybrid_eval.cs.hlsl (Local space; MeshSpace
+    // approximates as Local on B-tier) while keeping illegalCpuPose == 0 and 0 seam slots when Ref is linked.
+    class AdditiveBlend : public AnimNode
+    {
+    public:
+        std::string_view TypeName() const override { return "AdditiveBlend"; }
+        void Initialize_AnyThread(const InitContext& C) override;
+        void CacheBones_AnyThread(const CacheBonesContext& C) override;
+        void Update_AnyThread(const UpdateContext& C) override;
+        void Evaluate_AnyThread(PoseContext& C) override;
+        void GatherLinks(std::vector<PoseLink*>& outLinks) override;
+        bool CanEvaluateOnGpu() const override { return true; }
+
+        PoseLink Base;
+        PoseLink Additive;
+        PoseLink Ref; // optional: defaults to model bind pose when unconnected
+        float Alpha = 0.0f;
+        bool bMeshSpace = false;
+    };
+
     // Cached pose: evaluated once per frame by GraphRunner (drained after Update); UseCachedPose reads it
     // by name. The two-pass protocol cannot be expressed on the GPU, so these stay on the CPU.
     class SaveCachedPose : public AnimNode
@@ -275,5 +299,77 @@ namespace RAnimation
 
         std::string CacheName;
         SaveCachedPose* Source = nullptr; // resolved by the baker by CacheName
+    };
+
+    // ---- IK AnimGraph Nodes (Decision 2A / 3A / 5A) -----------------------------------------------------
+    // On A-tier (CPU), these run full solvers directly in Evaluate_AnyThread and participate in blends.
+    // On B-tier (GPU), ExecPlan treats them as GPU-passthrough while accumulating their branch weight into
+    // GpuIKInstanceWork so the post-blend GPU IK compute pass runs with illegalCpuPose == 0.
+
+    class IKChainNode : public AnimNode
+    {
+    public:
+        std::string_view TypeName() const override { return "IKChain"; }
+        void Initialize_AnyThread(const InitContext& C) override { Source.Initialize(C); }
+        void CacheBones_AnyThread(const CacheBonesContext& C) override { Source.CacheBones(C); }
+        void Update_AnyThread(const UpdateContext& C) override { Source.Update(C); }
+        void Evaluate_AnyThread(PoseContext& C) override;
+        void GatherLinks(std::vector<PoseLink*>& outLinks) override { outLinks.push_back(&Source); }
+        bool CanEvaluateOnGpu() const override { return true; }
+
+        PoseLink Source;
+        std::string ChainName;
+        std::string TargetName;
+        std::string SolverOverride; // empty = use chain's configured solver in IKRigAsset
+        float Alpha = 1.0f;
+    };
+
+    class LookAtNode : public AnimNode
+    {
+    public:
+        std::string_view TypeName() const override { return "LookAt"; }
+        void Initialize_AnyThread(const InitContext& C) override { Source.Initialize(C); }
+        void CacheBones_AnyThread(const CacheBonesContext& C) override { Source.CacheBones(C); }
+        void Update_AnyThread(const UpdateContext& C) override { Source.Update(C); }
+        void Evaluate_AnyThread(PoseContext& C) override;
+        void GatherLinks(std::vector<PoseLink*>& outLinks) override { outLinks.push_back(&Source); }
+        bool CanEvaluateOnGpu() const override { return true; }
+
+        PoseLink Source;
+        std::string ChainName = "LookAt";
+        std::string TargetName = "LookAt";
+        float Alpha = 1.0f;
+    };
+
+    class FullBodyIKNode : public AnimNode
+    {
+    public:
+        std::string_view TypeName() const override { return "FullBodyIK"; }
+        void Initialize_AnyThread(const InitContext& C) override { Source.Initialize(C); }
+        void CacheBones_AnyThread(const CacheBonesContext& C) override { Source.CacheBones(C); }
+        void Update_AnyThread(const UpdateContext& C) override { Source.Update(C); }
+        void Evaluate_AnyThread(PoseContext& C) override;
+        void GatherLinks(std::vector<PoseLink*>& outLinks) override { outLinks.push_back(&Source); }
+        bool CanEvaluateOnGpu() const override { return false; }
+
+        PoseLink Source;
+        std::string ChainName;
+        std::string SolverOverride; // "PBIK" or "JacobianDLS"
+        float Alpha = 1.0f;
+    };
+
+    class TwistSolverNode : public AnimNode
+    {
+    public:
+        std::string_view TypeName() const override { return "TwistSolver"; }
+        void Initialize_AnyThread(const InitContext& C) override { Source.Initialize(C); }
+        void CacheBones_AnyThread(const CacheBonesContext& C) override { Source.CacheBones(C); }
+        void Update_AnyThread(const UpdateContext& C) override { Source.Update(C); }
+        void Evaluate_AnyThread(PoseContext& C) override;
+        void GatherLinks(std::vector<PoseLink*>& outLinks) override { outLinks.push_back(&Source); }
+        bool CanEvaluateOnGpu() const override { return true; }
+
+        PoseLink Source;
+        float Alpha = 1.0f;
     };
 } // namespace RAnimation

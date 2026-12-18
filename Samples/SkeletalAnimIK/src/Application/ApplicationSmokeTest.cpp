@@ -354,12 +354,12 @@ void Application::checkControllerFrame(int frame)
     }
     if (frame == 30 && mCollisionSystem.IsInitialized() && mCollisionSystem.GetSettings().enabled)
     {
-        // static-layer display instances never get a character body
+        // Static-layer display instances and non-character dynamic props never get a character body.
         const ModelAndInstanceData& data = mSceneEditor.ModelData();
         const size_t instances = static_cast<size_t>(std::count_if(data.miModelInstances.begin(),
                                                                    data.miModelInstances.end(),
                                                                    [&data](const std::shared_ptr<ModelInstance>& i)
-                                                                   { return !data.IsStaticLayerModel(i->GetModel().get()); }));
+                                                                   { return data.IsCharacterInstance(i.get()); }));
         expectMotion(mCollisionSystem.BodyCount() == instances,
                      "one collision body per instance (CollisionSystem::Sync picked up the whole scene)");
         // Guards the joint-matrix scale trap: the UAL bind pose carries a 100x scale in its 3x3, so a shape

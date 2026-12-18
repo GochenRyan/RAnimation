@@ -39,7 +39,7 @@ std::shared_ptr<Model> ModelInstance::GetModel()
 
 glm::vec3 ModelInstance::GetWorldPosition()
 {
-    return mInstanceSettings.mWorldPosition;
+    return mHasRuntimeTransform ? mRuntimePosition : mInstanceSettings.mWorldPosition;
 }
 
 glm::mat4 ModelInstance::GetWorldTransformMatrix()
@@ -55,13 +55,65 @@ glm::mat4 ModelInstance::GetLocalTransformMatrix()
 void ModelInstance::SetTranslation(glm::vec3 position)
 {
     mInstanceSettings.mWorldPosition = position;
+    mHasRuntimeTransform = false;
     UpdateModelRootMatrix();
 }
 
 void ModelInstance::SetRotation(glm::vec3 rotation)
 {
     mInstanceSettings.mWorldRotation = rotation;
+    mUseRotationQuat = false;
+    mHasRuntimeTransform = false;
     UpdateModelRootMatrix();
+}
+
+void ModelInstance::SetRotationQuat(const glm::quat& rotation)
+{
+    mRotationQuat = glm::normalize(rotation);
+    mUseRotationQuat = true;
+    mHasRuntimeTransform = false;
+    mInstanceSettings.mWorldRotation = glm::degrees(glm::eulerAngles(mRotationQuat));
+    UpdateModelRootMatrix();
+}
+
+void ModelInstance::SetRuntimeTransform(const glm::vec3& position, const glm::quat& rotation)
+{
+    mRuntimePosition = position;
+    mRuntimeRotationQuat = glm::normalize(rotation);
+    mHasRuntimeTransform = true;
+    UpdateModelRootMatrix();
+}
+
+void ModelInstance::ClearRuntimeTransform()
+{
+    if (!mHasRuntimeTransform)
+    {
+        return;
+    }
+    mHasRuntimeTransform = false;
+    UpdateModelRootMatrix();
+}
+
+glm::quat ModelInstance::GetRotationQuat() const
+{
+    if (mHasRuntimeTransform)
+    {
+        return mRuntimeRotationQuat;
+    }
+    if (mUseRotationQuat)
+    {
+        return mRotationQuat;
+    }
+    return glm::quat(glm::radians(mInstanceSettings.mWorldRotation));
+}
+
+glm::quat ModelInstance::GetAuthoredRotationQuat() const
+{
+    if (mUseRotationQuat)
+    {
+        return mRotationQuat;
+    }
+    return glm::quat(glm::radians(mInstanceSettings.mWorldRotation));
 }
 
 void ModelInstance::SetScale(float scale)
@@ -72,12 +124,12 @@ void ModelInstance::SetScale(float scale)
 
 glm::vec3 ModelInstance::GetTranslation()
 {
-    return mInstanceSettings.mWorldPosition;
+    return mHasRuntimeTransform ? mRuntimePosition : mInstanceSettings.mWorldPosition;
 }
 
 glm::vec3 ModelInstance::GetRotation()
 {
-    return mInstanceSettings.mWorldRotation;
+    return mHasRuntimeTransform ? glm::degrees(glm::eulerAngles(mRuntimeRotationQuat)) : mInstanceSettings.mWorldRotation;
 }
 
 float ModelInstance::GetScale()
@@ -102,6 +154,8 @@ void ModelInstance::SetInstanceSettings(InstanceSettings settings)
     const bool clipOrPhaseChanged =
             mInstanceSettings.mAnimClipNr != settings.mAnimClipNr || mInstanceSettings.mAnimPhase != settings.mAnimPhase;
     mInstanceSettings = settings;
+    mUseRotationQuat = false;
+    mHasRuntimeTransform = false;
     if (animChanged)
     {
         mCpuPoseDirty = true;
@@ -142,11 +196,13 @@ void ModelInstance::UpdateModelRootMatrix()
 
     mLocalScaleMatrix = glm::scale(glm::mat4(1.0f), glm::vec3(mInstanceSettings.mScale));
 
-    glm::vec3 radians = glm::radians(mInstanceSettings.mWorldRotation);
-    glm::quat q = glm::quat(radians);
+    const glm::quat q = mHasRuntimeTransform
+                                ? mRuntimeRotationQuat
+                                : (mUseRotationQuat ? mRotationQuat : glm::quat(glm::radians(mInstanceSettings.mWorldRotation)));
     mLocalRotationMatrix = glm::mat4_cast(q);
 
-    mLocalTranslationMatrix = glm::translate(glm::mat4(1.0f), mInstanceSettings.mWorldPosition);
+    const glm::vec3 pos = mHasRuntimeTransform ? mRuntimePosition : mInstanceSettings.mWorldPosition;
+    mLocalTranslationMatrix = glm::translate(glm::mat4(1.0f), pos);
     mLocalTransformMatrix = mLocalTranslationMatrix * mLocalRotationMatrix * mLocalScaleMatrix;
     mInstanceRootMatrix = mLocalTransformMatrix * mModelRootMatrix;
 }

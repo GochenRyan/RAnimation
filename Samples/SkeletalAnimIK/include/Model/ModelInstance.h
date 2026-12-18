@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include <glm/gtc/quaternion.hpp>
+
 #include <Model/EntityId.h>
 #include <Model/InstanceSettings.h>
 #include <Model/Model.h>
@@ -31,10 +33,22 @@ namespace RAnimation
 
         void SetTranslation(glm::vec3 position);
         void SetRotation(glm::vec3 rotation);
+        void SetRotationQuat(const glm::quat& rotation);
         void SetScale(float scale);
+
+        // Runtime-only transform override (e.g. dynamic props moved by IKInteractionSystem).
+        // Updates the rendered world matrix without mutating authored InstanceSettings so USD export
+        // and checkpoint saves always preserve the authored rest pose.
+        void SetRuntimeTransform(const glm::vec3& position, const glm::quat& rotation);
+        void ClearRuntimeTransform();
+        bool HasRuntimeTransform() const { return mHasRuntimeTransform; }
 
         glm::vec3 GetTranslation();
         glm::vec3 GetRotation();
+        glm::quat GetRotationQuat() const;
+        glm::vec3 GetAuthoredTranslation() const { return mInstanceSettings.mWorldPosition; }
+        glm::vec3 GetAuthoredRotation() const { return mInstanceSettings.mWorldRotation; }
+        glm::quat GetAuthoredRotationQuat() const;
         float GetScale();
 
         std::vector<glm::mat4> GetBoneMatrices();
@@ -50,6 +64,10 @@ namespace RAnimation
         // Level-authored agent configuration (nullopt = plain crowd instance).
         const std::optional<AgentConfig>& GetAgentConfig() const { return mAgentConfig; }
         void SetAgentConfig(std::optional<AgentConfig> config) { mAgentConfig = std::move(config); }
+
+        // Level-authored dynamic interactive prop metadata (nullopt = regular instance).
+        const std::optional<PropConfig>& GetPropConfig() const { return mPropConfig; }
+        void SetPropConfig(std::optional<PropConfig> config) { mPropConfig = std::move(config); }
 
         ~ModelInstance();
 
@@ -135,6 +153,12 @@ namespace RAnimation
         InstanceSettings mInstanceSettings{};
         EntityId mEntityId = kInvalidEntityId;
         std::optional<AgentConfig> mAgentConfig;
+        std::optional<PropConfig> mPropConfig;
+        glm::quat mRotationQuat = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        bool mUseRotationQuat = false;
+        glm::vec3 mRuntimePosition = glm::vec3(0.0f);
+        glm::quat mRuntimeRotationQuat = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        bool mHasRuntimeTransform = false;
 
         glm::mat4 mLocalTranslationMatrix = glm::mat4(1.0f);
         glm::mat4 mLocalRotationMatrix = glm::mat4(1.0f);

@@ -74,6 +74,8 @@ bool Application::init(unsigned int width, unsigned int height, std::string titl
     }
     mUserInterface.SetCharacterSystem(&mCharacterSystem);
     mUserInterface.SetCollisionSystem(&mCollisionSystem);
+    mUserInterface.SetIKSystem(&mIKSystem);
+    mUserInterface.SetIKInteractionSystem(&mIKInteractionSystem);
     initBehavior();
 
     return true;
@@ -96,7 +98,7 @@ void Application::updateRootCollision(float deltaTime)
         for (const CollisionPush& push : pushes)
         {
             ModelInstance* instance = mCollisionSystem.InstanceForSlot(push.slot);
-            if (instance == nullptr)
+            if (instance == nullptr || mIKInteractionSystem.IsControllingRoot(*instance))
             {
                 continue;
             }
@@ -184,7 +186,20 @@ void Application::updateCharacterInput()
         if (ImGui::IsKeyPressed(ImGuiKey_K, false))
             command(CommandType::Die);
         if (ImGui::IsKeyPressed(ImGuiKey_U, false))
-            command(CommandType::Interact);
+        {
+            bool handledByStation = false;
+            if (!mSceneEditor.IsEditMode())
+            {
+                if (std::shared_ptr<ModelInstance> inst = mSceneEditor.FindEntity(mCharacterSystem.Possessed()))
+                {
+                    handledByStation = mIKInteractionSystem.TriggerNearestStation(*inst);
+                }
+            }
+            if (!handledByStation)
+            {
+                command(CommandType::Interact);
+            }
+        }
     }
 }
 
@@ -248,6 +263,11 @@ void Application::MainLoop()
         // Tier scheduler runs BEFORE agents so CharacterController::ResolveNodes, AnimationSystem,
         // CollisionSystem and HybridEvalComputePass all read the same per-instance tier for this frame.
         {
+            if (mSceneEditor.ModelData().miResetTierScheduler)
+            {
+                mIKSystem.ResetRuntimeState();
+                mIKInteractionSystem.Reset(&mSceneEditor.ModelData());
+            }
             const RRenderData& rd = mRenderer->GetRenderData();
             const float aspect = rd.rdOutputResolution.y > 0
                                          ? static_cast<float>(rd.rdOutputResolution.x) /
@@ -272,12 +292,32 @@ void Application::MainLoop()
             observeBehaviorFrame(mFramesRendered);
         }
 
+        // Iter 2/3: Contact_Lab interactions (A-tier RM, Motion Warping, local-layer slots, wall/handrail, 4-way RockFace climb & GazeTarget).
+        const CharacterInput& livePlayerInput = mCharacterSystem.PlayerInput().input;
+        mIKInteractionSystem.UpdatePreAnimation(deltaTime,
+                                                mSceneEditor.ModelData(),
+                                                mCollisionSystem,
+                                                mSceneEditor.IsEditMode(),
+                                                &mCharacterSystem,
+                                                glm::vec2(livePlayerInput.moveX, livePlayerInput.moveY));
+
         // Phase 1 Collision (decision 1A): sync + root pushback BEFORE animation/IK so every character's
-        // world position is final before animation and future IK probes evaluate.
+        // world position is final before animation and IK probes evaluate.
         updateRootCollision(deltaTime);
+
+        // Layer 2 & 3 IK target preparation: terrain probes (A-tier every frame, B-tier every N frames),
+        // pelvis offset smoothing, Look-At target blackboard fill. Zero work on C-tier.
+        mIKSystem.PrepareTargets(deltaTime,
+                                 mSceneEditor.ModelData(),
+                                 mCollisionSystem,
+                                 mRenderer->GetRenderData().rdCameraRig);
+        mIKInteractionSystem.ApplyTargetsPreEval(mSceneEditor.ModelData());
 
         // Single-pass animation evaluation: CPU-authoritative A-tier populates mCpuPose once; GPU B/C stay on GPU.
         mAnimationSystem.Update(deltaTime, mSceneEditor.ModelData());
+
+        // Iter 2: Update hand-attached dynamic props (Cup / Case) from this frame's clean A-tier CPU pose.
+        mIKInteractionSystem.UpdateAttachedProps(mSceneEditor.ModelData());
 
         // Phase 2 Collision: update A-tier PerBone compound shapes from the clean mCpuPose (zero re-eval)
         // and rebuild collision + level static debug lines.
@@ -286,10 +326,12 @@ void Application::MainLoop()
         // Finalize the active camera from this frame's ImGui input + post-animation follow target (head bone).
         mRenderer->UpdateActiveCamera(deltaTime, mSceneEditor.ModelData());
 
-        // Draw tier visuals & distance rings AFTER UpdateActiveCamera so rings use this frame's camera position.
+        // Draw tier visuals, distance rings & IK debug overlays AFTER UpdateActiveCamera.
         {
             ModelAndInstanceData& scene = mSceneEditor.ModelData();
             mTierScheduler.AppendDebugLines(scene, mRenderer->GetRenderData().rdCameraRig, scene.miDebugLines);
+            mIKSystem.BuildDebugLines(scene.miDebugLines, scene);
+            mIKInteractionSystem.BuildDebugLines(scene.miDebugLines, scene);
         }
 
         if (!mRenderer->Draw(deltaTime, mSceneEditor.ModelData()))

@@ -1,0 +1,634 @@
+{
+  "version": 1,
+  "skeleton": "UAL_Mannequin",
+  "metrics": {
+    "footHeightOffset": 0.1037,
+    "handNormalOffset": 0.045,
+    "pelvisRestHeight": 0.9167,
+    "headAimAxis": [
+      -0.0,
+      -0.0325,
+      -0.9995
+    ],
+    "headUpAxis": [
+      0.0,
+      0.9995,
+      -0.0325
+    ],
+    "footUpAxis": [
+      -0.0009,
+      -0.5107,
+      -0.8598
+    ],
+    "footForwardAxis": [
+      0.0005,
+      -0.8598,
+      0.5107
+    ]
+  },
+  "semanticMap": {
+    "root": "root",
+    "pelvis": "pelvis",
+    "spine_01": "spine_01",
+    "spine_02": "spine_02",
+    "spine_03": "spine_03",
+    "neck": "neck_01",
+    "head": "Head",
+    "clavicle_l": "clavicle_l",
+    "upperarm_l": "upperarm_l",
+    "lowerarm_l": "lowerarm_l",
+    "hand_l": "hand_l",
+    "clavicle_r": "clavicle_r",
+    "upperarm_r": "upperarm_r",
+    "lowerarm_r": "lowerarm_r",
+    "hand_r": "hand_r",
+    "thigh_l": "thigh_l",
+    "calf_l": "calf_l",
+    "foot_l": "foot_l",
+    "ball_l": "ball_l",
+    "thigh_r": "thigh_r",
+    "calf_r": "calf_r",
+    "foot_r": "foot_r",
+    "ball_r": "ball_r"
+  },
+  "twistDrivers": [
+    {
+      "drivenBone": "upperarm_twist_01_l",
+      "parentBone": "upperarm_l",
+      "sourceBone": "upperarm_l",
+      "mode": "proximalSelf",
+      "twistAxis": [
+        0,
+        1,
+        0
+      ],
+      "ratio": -0.5
+    },
+    {
+      "drivenBone": "lowerarm_twist_01_l",
+      "parentBone": "lowerarm_l",
+      "sourceBone": "hand_l",
+      "mode": "distalChild",
+      "twistAxis": [
+        0,
+        1,
+        0
+      ],
+      "ratio": 0.5
+    },
+    {
+      "drivenBone": "upperarm_twist_01_r",
+      "parentBone": "upperarm_r",
+      "sourceBone": "upperarm_r",
+      "mode": "proximalSelf",
+      "twistAxis": [
+        0,
+        1,
+        0
+      ],
+      "ratio": -0.5
+    },
+    {
+      "drivenBone": "lowerarm_twist_01_r",
+      "parentBone": "lowerarm_r",
+      "sourceBone": "hand_r",
+      "mode": "distalChild",
+      "twistAxis": [
+        0,
+        1,
+        0
+      ],
+      "ratio": 0.5
+    },
+    {
+      "drivenBone": "thigh_twist_01_l",
+      "parentBone": "thigh_l",
+      "sourceBone": "thigh_l",
+      "mode": "proximalSelf",
+      "twistAxis": [
+        0,
+        1,
+        0
+      ],
+      "ratio": -0.5
+    },
+    {
+      "drivenBone": "calf_twist_01_l",
+      "parentBone": "calf_l",
+      "sourceBone": "foot_l",
+      "mode": "distalChild",
+      "twistAxis": [
+        0,
+        1,
+        0
+      ],
+      "ratio": 0.5
+    },
+    {
+      "drivenBone": "thigh_twist_01_r",
+      "parentBone": "thigh_r",
+      "sourceBone": "thigh_r",
+      "mode": "proximalSelf",
+      "twistAxis": [
+        0,
+        1,
+        0
+      ],
+      "ratio": -0.5
+    },
+    {
+      "drivenBone": "calf_twist_01_r",
+      "parentBone": "calf_r",
+      "sourceBone": "foot_r",
+      "mode": "distalChild",
+      "twistAxis": [
+        0,
+        1,
+        0
+      ],
+      "ratio": 0.5
+    }
+  ],
+  "jointLimits": [
+    {
+      "bone": "calf_l",
+      "type": "Hinge",
+      "hingeAxis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "minAngleDeg": 0.0,
+      "maxAngleDeg": 145.0,
+      "stiffness": 0.15,
+      "softness": 0.12
+    },
+    {
+      "bone": "calf_r",
+      "type": "Hinge",
+      "hingeAxis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "minAngleDeg": 0.0,
+      "maxAngleDeg": 145.0,
+      "stiffness": 0.15,
+      "softness": 0.12
+    },
+    {
+      "bone": "lowerarm_l",
+      "type": "Hinge",
+      "hingeAxis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "minAngleDeg": 0.0,
+      "maxAngleDeg": 137.0,
+      "stiffness": 0.15,
+      "softness": 0.12
+    },
+    {
+      "bone": "lowerarm_r",
+      "type": "Hinge",
+      "hingeAxis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "minAngleDeg": 0.0,
+      "maxAngleDeg": 133.8,
+      "stiffness": 0.15,
+      "softness": 0.12
+    },
+    {
+      "bone": "ball_l",
+      "type": "Hinge",
+      "hingeAxis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "minAngleDeg": -5.0,
+      "maxAngleDeg": 43.5,
+      "stiffness": 0.35,
+      "softness": 0.12
+    },
+    {
+      "bone": "ball_r",
+      "type": "Hinge",
+      "hingeAxis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "minAngleDeg": -5.0,
+      "maxAngleDeg": 63.7,
+      "stiffness": 0.35,
+      "softness": 0.12
+    },
+    {
+      "bone": "thigh_l",
+      "type": "SwingTwist",
+      "twistAxis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "swingPosXDeg": 44.4,
+      "swingNegXDeg": 45,
+      "swingPosZDeg": 33.3,
+      "swingNegZDeg": 35,
+      "twistMinDeg": -15.0,
+      "twistMaxDeg": 15.0,
+      "stiffness": 0.2,
+      "softness": 0.15
+    },
+    {
+      "bone": "thigh_r",
+      "type": "SwingTwist",
+      "twistAxis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "swingPosXDeg": 46.4,
+      "swingNegXDeg": 45,
+      "swingPosZDeg": 35,
+      "swingNegZDeg": 31.2,
+      "twistMinDeg": -15.0,
+      "twistMaxDeg": 15.0,
+      "stiffness": 0.2,
+      "softness": 0.15
+    },
+    {
+      "bone": "foot_l",
+      "type": "SwingTwist",
+      "twistAxis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "swingPosXDeg": 50,
+      "swingNegXDeg": 45,
+      "swingPosZDeg": 30,
+      "swingNegZDeg": 26.9,
+      "twistMinDeg": -25,
+      "twistMaxDeg": 25,
+      "stiffness": 0.2,
+      "softness": 0.15
+    },
+    {
+      "bone": "foot_r",
+      "type": "SwingTwist",
+      "twistAxis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "swingPosXDeg": 50,
+      "swingNegXDeg": 45,
+      "swingPosZDeg": 28.7,
+      "swingNegZDeg": 30,
+      "twistMinDeg": -25,
+      "twistMaxDeg": 25,
+      "stiffness": 0.2,
+      "softness": 0.15
+    },
+    {
+      "bone": "clavicle_l",
+      "type": "SwingTwist",
+      "twistAxis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "swingPosXDeg": 24.0,
+      "swingNegXDeg": 20.7,
+      "swingPosZDeg": 25,
+      "swingNegZDeg": 25,
+      "twistMinDeg": -15.0,
+      "twistMaxDeg": 15.0,
+      "stiffness": 0.35,
+      "softness": 0.15
+    },
+    {
+      "bone": "clavicle_r",
+      "type": "SwingTwist",
+      "twistAxis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "swingPosXDeg": 25,
+      "swingNegXDeg": 21.9,
+      "swingPosZDeg": 25,
+      "swingNegZDeg": 25,
+      "twistMinDeg": -15.0,
+      "twistMaxDeg": 15.8,
+      "stiffness": 0.35,
+      "softness": 0.15
+    },
+    {
+      "bone": "upperarm_l",
+      "type": "SwingTwist",
+      "twistAxis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "swingPosXDeg": 96.2,
+      "swingNegXDeg": 52.3,
+      "swingPosZDeg": 79.9,
+      "swingNegZDeg": 60,
+      "twistMinDeg": -15.0,
+      "twistMaxDeg": 15.0,
+      "stiffness": 0.2,
+      "softness": 0.15
+    },
+    {
+      "bone": "upperarm_r",
+      "type": "SwingTwist",
+      "twistAxis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "swingPosXDeg": 110.8,
+      "swingNegXDeg": 62.5,
+      "swingPosZDeg": 60,
+      "swingNegZDeg": 79.0,
+      "twistMinDeg": -15.0,
+      "twistMaxDeg": 15.0,
+      "stiffness": 0.2,
+      "softness": 0.15
+    },
+    {
+      "bone": "hand_l",
+      "type": "SwingTwist",
+      "twistAxis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "swingPosXDeg": 58.3,
+      "swingNegXDeg": 75,
+      "swingPosZDeg": 45,
+      "swingNegZDeg": 35,
+      "twistMinDeg": -25,
+      "twistMaxDeg": 25,
+      "stiffness": 0.2,
+      "softness": 0.15
+    },
+    {
+      "bone": "hand_r",
+      "type": "SwingTwist",
+      "twistAxis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "swingPosXDeg": 56.8,
+      "swingNegXDeg": 75,
+      "swingPosZDeg": 35,
+      "swingNegZDeg": 45,
+      "twistMinDeg": -25,
+      "twistMaxDeg": 25,
+      "stiffness": 0.2,
+      "softness": 0.15
+    },
+    {
+      "bone": "spine_01",
+      "type": "SwingTwist",
+      "twistAxis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "swingPosXDeg": 20.0,
+      "swingNegXDeg": 15.0,
+      "swingPosZDeg": 15.0,
+      "swingNegZDeg": 15.0,
+      "twistMinDeg": -15.0,
+      "twistMaxDeg": 15.0,
+      "stiffness": 0.35,
+      "softness": 0.15
+    },
+    {
+      "bone": "spine_02",
+      "type": "SwingTwist",
+      "twistAxis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "swingPosXDeg": 35,
+      "swingNegXDeg": 24.0,
+      "swingPosZDeg": 25,
+      "swingNegZDeg": 25,
+      "twistMinDeg": -20.1,
+      "twistMaxDeg": 20.8,
+      "stiffness": 0.35,
+      "softness": 0.15
+    },
+    {
+      "bone": "spine_03",
+      "type": "SwingTwist",
+      "twistAxis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "swingPosXDeg": 35,
+      "swingNegXDeg": 21.6,
+      "swingPosZDeg": 23.7,
+      "swingNegZDeg": 25,
+      "twistMinDeg": -35,
+      "twistMaxDeg": 35,
+      "stiffness": 0.35,
+      "softness": 0.15
+    },
+    {
+      "bone": "neck_01",
+      "type": "SwingTwist",
+      "twistAxis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "swingPosXDeg": 20.0,
+      "swingNegXDeg": 35,
+      "swingPosZDeg": 24.6,
+      "swingNegZDeg": 25.3,
+      "twistMinDeg": -29.6,
+      "twistMaxDeg": 26.4,
+      "stiffness": 0.2,
+      "softness": 0.15
+    },
+    {
+      "bone": "Head",
+      "type": "SwingTwist",
+      "twistAxis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "swingPosXDeg": 44.7,
+      "swingNegXDeg": 40,
+      "swingPosZDeg": 31.3,
+      "swingNegZDeg": 26.6,
+      "twistMinDeg": -52.6,
+      "twistMaxDeg": 54.1,
+      "stiffness": 0.2,
+      "softness": 0.15
+    }
+  ],
+  "chains": [
+    {
+      "name": "LeftLeg",
+      "solver": "TwoBone",
+      "targetName": "FootL",
+      "bones": [
+        "thigh_l",
+        "calf_l",
+        "foot_l"
+      ],
+      "defaultPoleLocal": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "weight": 1.0,
+      "softExtensionStart": 0.96,
+      "allowStretch": false,
+      "maxStretchRatio": 1.02,
+      "maxIterations": 12,
+      "tolerance": 0.002,
+      "dampingLambda": 0.1,
+      "enabled": true
+    },
+    {
+      "name": "RightLeg",
+      "solver": "TwoBone",
+      "targetName": "FootR",
+      "bones": [
+        "thigh_r",
+        "calf_r",
+        "foot_r"
+      ],
+      "defaultPoleLocal": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "weight": 1.0,
+      "softExtensionStart": 0.96,
+      "allowStretch": false,
+      "maxStretchRatio": 1.02,
+      "maxIterations": 12,
+      "tolerance": 0.002,
+      "dampingLambda": 0.1,
+      "enabled": true
+    },
+    {
+      "name": "LeftArm",
+      "solver": "TwoBone",
+      "targetName": "HandL",
+      "bones": [
+        "upperarm_l",
+        "lowerarm_l",
+        "hand_l"
+      ],
+      "defaultPoleLocal": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "weight": 1.0,
+      "softExtensionStart": 0.96,
+      "allowStretch": false,
+      "maxStretchRatio": 1.02,
+      "maxIterations": 12,
+      "tolerance": 0.002,
+      "dampingLambda": 0.1,
+      "enabled": true
+    },
+    {
+      "name": "RightArm",
+      "solver": "TwoBone",
+      "targetName": "HandR",
+      "bones": [
+        "upperarm_r",
+        "lowerarm_r",
+        "hand_r"
+      ],
+      "defaultPoleLocal": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "weight": 1.0,
+      "softExtensionStart": 0.96,
+      "allowStretch": false,
+      "maxStretchRatio": 1.02,
+      "maxIterations": 12,
+      "tolerance": 0.002,
+      "dampingLambda": 0.1,
+      "enabled": true
+    },
+    {
+      "name": "LookAt",
+      "solver": "Aim",
+      "targetName": "LookAt",
+      "bones": [
+        "spine_02",
+        "spine_03",
+        "neck_01",
+        "Head"
+      ],
+      "boneWeights": [
+        0.15,
+        0.2,
+        0.3,
+        0.55
+      ],
+      "aimAxis": [
+        -0.0,
+        -0.0325,
+        -0.9995
+      ],
+      "upAxis": [
+        0.0,
+        0.9995,
+        -0.0325
+      ],
+      "clampAngleDeg": 65.0,
+      "deadZoneDeg": 4.0,
+      "fadeOutAngleDeg": 115.0,
+      "weight": 1.0,
+      "enabled": true
+    },
+    {
+      "name": "Spine",
+      "solver": "FABRIK",
+      "targetName": "Spine",
+      "bones": [
+        "spine_01",
+        "spine_02",
+        "spine_03",
+        "neck_01"
+      ],
+      "defaultPoleLocal": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "weight": 1.0,
+      "maxIterations": 12,
+      "tolerance": 0.003,
+      "dampingLambda": 0.15,
+      "enabled": true
+    }
+  ]
+}

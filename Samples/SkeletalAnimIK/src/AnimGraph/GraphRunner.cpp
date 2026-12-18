@@ -16,6 +16,7 @@ namespace RAnimation
         {
             return;
         }
+        ++instance.UpdateFrame;
         UpdateContext ctx;
         ctx.Instance = &instance;
         ctx.DeltaTime = deltaTime;
@@ -25,11 +26,13 @@ namespace RAnimation
         // subtrees advance their clocks exactly once per frame.
         for (SaveCachedPose* save : baked->SavedPoseNodes)
         {
+            save->LastUpdateFrame = instance.UpdateFrame;
             save->LastWeight = 1.0f;
             save->Update_AnyThread(ctx.WithNodeId(save->NodeId));
         }
         if (AnimNode* root = baked->Get(baked->RootNodeId))
         {
+            root->LastUpdateFrame = instance.UpdateFrame;
             ++instance.NumUpdateVisits;
             root->LastWeight = 1.0f;
             root->Update_AnyThread(ctx.WithNodeId(baked->RootNodeId));

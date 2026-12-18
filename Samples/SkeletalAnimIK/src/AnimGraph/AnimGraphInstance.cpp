@@ -214,7 +214,7 @@ namespace RAnimation
             float bestWeight = -1.0f;
             for (const HybridSample& s : samples)
             {
-                if (!s.bExternal && s.Weight > bestWeight)
+                if (!s.bExternal && s.Channel == 0u && s.Weight > bestWeight)
                 {
                     bestWeight = s.Weight;
                     outClipIndex = s.Index;
@@ -266,6 +266,11 @@ namespace RAnimation
     {
         NumUpdateVisits = 0;
         NumEvaluateVisits = 0;
+        mIKTargets.telemetry.clear();
+        mIKTargets.deltaTime = deltaTime;
+        mIKTargets.pelvisOffsetApplied = false;
+        mIKTargets.appliedPelvisDy = 0.0f;
+        mIKTargets.fullBodySolvedThisFrame = false;
         if (!mEvaluator)
         {
             return;
@@ -293,6 +298,13 @@ namespace RAnimation
         // The frame arena is only used for intermediate poses; the Work data lives in its own vectors, so
         // resetting here is safe even after Tick().
         mStack.Reset();
+        mIKTargets.pelvisOffsetApplied = false;
+        mIKTargets.appliedPelvisDy = 0.0f;
+        mIKTargets.fullBodySolvedThisFrame = false;
+        if (mIKTargets.capturePreIKPose)
+        {
+            mIKTargets.preIKPoseSnapshot.clear();
+        }
         GraphRunner::DrainCachedPoses(*this);
         GraphRunner::EvaluateRoot(*this, pose);
         return true;

@@ -1,5 +1,5 @@
 {
-    "graph": "../../SkeletalAnimControls/animgraph/ual_mannequin/ual_character.animgraph.usda",
+    "graph": "../animgraph/ual_mannequin/ual_character_ik.animgraph.usda",
     "speeds": {
         "walk": 1.2,
         "jog": 3.0,

@@ -26,6 +26,11 @@
 #include <Agent/CharacterSystem.h>
 #include <fmt/format.h>
 #include <Collision/CollisionSystem.h>
+#include <IK/IKInteractionSystem.h>
+#include <IK/IKMath.h>
+#include <IK/IKSolvers.h>
+#include <IK/IKSystem.h>
+#include <AnimGraph/AnimGraphInstance.h>
 
 using namespace RAnimation;
 
@@ -1099,6 +1104,12 @@ void UserInterface::CreateFrame(RRenderData& renderData, SceneEditor& sceneEdito
         drawCollisionPanel(modInstData);
     }
 
+    // ---- IK System ----------------------------------------------------------------------------------
+    if (mIKSystem != nullptr && ImGui::CollapsingHeader("IK System", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        drawIKPanel(modInstData);
+    }
+
     // ---- Models (collapsed by default) --------------------------------------------------------------
     if (ImGui::CollapsingHeader("Models"))
     {
@@ -1891,6 +1902,841 @@ void UserInterface::drawGlobalAgentPanel()
                         st.agents, characters->WorldTime(), st.ticked, st.woken, st.rays);
     ImGui::TextDisabled("perception %.0f us | decisions %.0f us | execution %.0f us",
                         st.perceptionUs, st.decisionUs, st.executionUs);
+}
+
+void UserInterface::drawIKPanel(ModelAndInstanceData& modInstData)
+{
+    if (mIKSystem == nullptr)
+    {
+        return;
+    }
+    IKRuntimeSettings& s = mIKSystem->GetSettings();
+    const IKFrameStats& st = mIKSystem->LastStats();
+
+    ImGui::Checkbox("Enable IK", &s.enabled);
+    ImGui::SameLine();
+    ImGui::Checkbox("B-Tier GPU IK", &s.enableBTierGpuIK);
+    ImGui::TextDisabled("A: %u  B(GPU): %u  C(skip): %u | rays: %u | prep: %.0f us",
+                        st.aTierActive, st.bTierGpuActive, st.cTierSkipped, st.rayCastsThisFrame, st.prepareUs);
+
+    ImGui::BeginDisabled(!s.enabled);
+    ImGui::Checkbox("Foot IK", &s.enableFootIK);
+    ImGui::SameLine();
+    ImGui::Checkbox("Look-At", &s.enableLookAt);
+    ImGui::SameLine();
+    ImGui::Checkbox("Twist", &s.enableTwist);
+
+    // Debug visualization toggles
+    ImGui::Checkbox("Targets", &s.showTargets);
+    ImGui::SameLine();
+    ImGui::Checkbox("Probes", &s.showProbes);
+    ImGui::SameLine();
+    ImGui::Checkbox("Poles", &s.showPoles);
+    ImGui::SameLine();
+    ImGui::Checkbox("Limits", &s.showLimits);
+
+    if (ImGui::TreeNode("Foot IK Parameters"))
+    {
+        ImGui::SliderFloat("Foot Weight", &s.footWeight, 0.0f, 1.0f, "%.2f");
+        ImGui::SliderFloat("Foot Height Offset (m)", &s.footHeightOffset, 0.0f, 0.25f, "%.4f");
+        ImGui::SliderFloat("Max Step Up (m)", &s.maxStepUp, 0.05f, 0.90f, "%.2f");
+        ImGui::SliderFloat("Max Step Down (m)", &s.maxStepDown, 0.05f, 0.90f, "%.2f");
+        ImGui::SliderFloat("Pelvis Drop Weight", &s.pelvisOffsetWeight, 0.0f, 1.0f, "%.2f");
+        ImGui::SliderFloat("Max Foot Pitch (deg)", &s.maxFootPitchDeg, 0.0f, 60.0f, "%.1f");
+        ImGui::SliderFloat("Max Foot Roll (deg)", &s.maxFootRollDeg, 0.0f, 45.0f, "%.1f");
+        ImGui::SliderFloat("Soft Extension Start", &s.softExtensionStart, 0.80f, 0.999f, "%.3f");
+        ImGui::SliderFloat("Foot Half-Life (s)", &s.footHalfLifeSec, 0.0f, 0.25f, "%.3f");
+        ImGui::SliderFloat("Pelvis Half-Life (s)", &s.pelvisHalfLifeSec, 0.0f, 0.30f, "%.3f");
+        ImGui::SliderFloat("Probe Ray Up (m)", &s.footProbeRayUp, 0.1f, 1.2f, "%.2f");
+        ImGui::SliderFloat("Probe Ray Down (m)", &s.footProbeRayDown, 0.1f, 1.5f, "%.2f");
+        ImGui::SliderInt("B-Tier Probe Interval (frames)", &s.bTierProbeInterval, 1, 8);
+        ImGui::TreePop();
+    }
+
+    if (ImGui::TreeNode("Look-At / Gaze Parameters"))
+    {
+        ImGui::SliderFloat("Look-At Weight", &s.lookAtWeight, 0.0f, 1.0f, "%.2f");
+        ImGui::SliderFloat("Dead Zone (deg)", &s.deadZoneDeg, 0.0f, 20.0f, "%.1f");
+        ImGui::SliderFloat("Max Head Angle (deg)", &s.maxHeadAngleDeg, 10.0f, 95.0f, "%.1f");
+        ImGui::SliderFloat("Fade Out Angle (deg)", &s.fadeOutAngleDeg, 60.0f, 175.0f, "%.1f");
+        ImGui::SliderFloat("Head Half-Life (s)", &s.headHalfLifeSec, 0.0f, 0.40f, "%.3f");
+        ImGui::Checkbox("Orbit Gaze Target", &s.gazeUseOrbitTarget);
+        ImGui::SameLine();
+        ImGui::Checkbox("Follow Camera", &s.gazeFollowCamera);
+        if (s.gazeUseOrbitTarget && !s.gazeFollowCamera)
+        {
+            ImGui::SliderFloat("Orbit Speed (rad/s)", &s.gazeOrbitSpeed, 0.0f, 3.0f, "%.2f");
+        }
+        if (!s.gazeUseOrbitTarget && !s.gazeFollowCamera)
+        {
+            ImGui::DragFloat3("Manual Gaze Target", &s.gazeManualTarget.x, 0.05f);
+        }
+        ImGui::TreePop();
+    }
+
+    // Iter 3: Full-Body Multi-Effector IK (A-Tier PBIK / Jacobian DLS, Decision 1A)
+    if (ImGui::TreeNode("Full-Body IK (A-Tier Multi-Effector)"))
+    {
+        ImGui::Checkbox("Enable Full-Body IK (PBIK / JacobianDLS)", &s.enableFullBodyIK);
+        static const char* kFbSolvers[] = {"PBIK", "JacobianDLS"};
+        int fbIdx = (s.fullBodySolver == IKSolverType::JacobianDLS) ? 1 : 0;
+        if (ImGui::Combo("Full-Body Solver", &fbIdx, kFbSolvers, IM_ARRAYSIZE(kFbSolvers)))
+        {
+            s.fullBodySolver = (fbIdx == 1) ? IKSolverType::JacobianDLS : IKSolverType::PBIK;
+        }
+        ImGui::Checkbox("Lock Root (Pelvis)", &s.fullBodyLockRoot);
+        ImGui::SliderInt("Full-Body Max Iter", &s.fullBodyMaxIterations, 2, 32);
+        ImGui::SliderFloat("Pelvis Stiffness", &s.fullBodyPelvisStiffness, 0.05f, 0.98f, "%.2f");
+        ImGui::SliderFloat("CoM Pull Weight", &s.fullBodyComPullWeight, 0.0f, 1.0f, "%.2f");
+        if (s.fullBodySolver == IKSolverType::JacobianDLS)
+        {
+            ImGui::SliderFloat("DLS Damping Lambda", &s.fullBodyDampingLambda, 0.02f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Null-Space Posture Weight", &s.fullBodyNullSpaceWeight, 0.0f, 0.5f, "%.2f");
+        }
+        ImGui::TextDisabled("Active automatically during 13_RockFace climb; B-tier crowd stays 100%% GPU (0 slots).");
+        ImGui::TreePop();
+    }
+
+    // Iter 2: Contact_Lab Interactions, Motion Warping, Root Motion & Dynamic Props (Decisions 1A/2A/3A)
+    if (mIKInteractionSystem != nullptr && ImGui::TreeNode("Contact_Lab Interactions & Props"))
+    {
+        IKInteractionSettings& is = mIKInteractionSystem->Settings();
+        ImGui::Checkbox("Enable Interactions", &is.enabled);
+        ImGui::SameLine();
+        ImGui::Checkbox("Auto Wall/Rail Slide", &is.enableAutoWallHandrail);
+        ImGui::Checkbox("Motion Warping", &is.enableMotionWarping);
+        ImGui::SameLine();
+        ImGui::Checkbox("Root Motion (A-tier)", &is.enableRootMotion);
+        ImGui::SameLine();
+        ImGui::Checkbox("Show Props/Stations", &is.showStationsAndProps);
+        ImGui::Checkbox("Animate Gaze Target (14_Gaze)", &is.animateGazeTarget);
+        if (is.animateGazeTarget)
+        {
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(100.0f);
+            ImGui::SliderFloat("Speed##gaze", &is.gazeTargetSpeed, 0.0f, 2.5f, "%.2f");
+        }
+
+        ImGui::SliderFloat("Clavicle Follow", &is.clavicleFollowWeight, 0.0f, 0.45f, "%.2f");
+        ImGui::SliderFloat("Hand Normal Offset (m)", &is.handNormalOffset, 0.0f, 0.12f, "%.3f");
+        ImGui::SliderFloat("Max Warp Dist (m)", &is.maxTranslationWarp, 0.2f, 3.0f, "%.2f");
+        ImGui::SliderFloat("Max Warp Yaw (deg)", &is.maxRotationWarpDeg, 15.0f, 180.0f, "%.0f");
+
+        // Resolve target character (selected if it has an IKRig, otherwise first A-tier character; #5)
+        std::shared_ptr<ModelInstance> targetChar;
+        if (modInstData.miSelectedInstance >= 0 &&
+            modInstData.miSelectedInstance < static_cast<int>(modInstData.miModelInstances.size()))
+        {
+            const auto& cand = modInstData.miModelInstances[static_cast<size_t>(modInstData.miSelectedInstance)];
+            if (cand && cand->GetModel() && cand->GetModel()->HasIKRig())
+            {
+                targetChar = cand;
+            }
+        }
+        if (!targetChar)
+        {
+            for (const auto& inst : modInstData.miModelInstances)
+            {
+                if (inst && inst->GetModel() && inst->GetModel()->HasIKRig())
+                {
+                    targetChar = inst;
+                    break;
+                }
+            }
+        }
+
+        if (targetChar)
+        {
+            if (const ActiveInteractionState* act = mIKInteractionSystem->GetInteraction(*targetChar))
+            {
+                static const char* kPhaseNames[] = {"None", "Enter", "Hold", "Exit"};
+                const int pi = std::clamp(static_cast<int>(act->phase), 0, 3);
+                ImGui::TextColored(ImVec4(0.3f, 1.0f, 0.45f, 1.0f),
+                                   "Active: %s [%s] handW=%.2f %s%s",
+                                   act->stationName.c_str(),
+                                   kPhaseNames[pi],
+                                   act->handWeight,
+                                   act->usingRootMotion ? "RM " : "",
+                                   act->warp.IsActive() ? "WARP" : "");
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Stop"))
+                {
+                    mIKInteractionSystem->StopInteraction(*targetChar);
+                }
+            }
+            else
+            {
+                ImGui::TextDisabled("Active: None (walk near station & press U, or click below)");
+            }
+        }
+
+        const auto& stations = mIKInteractionSystem->Stations();
+        if (!stations.empty() && ImGui::TreeNode("Stations (Teleport & Trigger)"))
+        {
+            for (size_t si = 0; si < stations.size(); ++si)
+            {
+                const StaticIKStation& st = stations[si];
+                ImGui::PushID(static_cast<int>(si));
+                if (targetChar)
+                {
+                    if (ImGui::SmallButton("TP"))
+                    {
+                        mIKInteractionSystem->TeleportToStation(*targetChar, static_cast<int>(si), mCollisionSystem);
+                        if (mCharacterSystem != nullptr)
+                        {
+                            if (Agent* ag = mCharacterSystem->FindByInstance(targetChar.get()); ag != nullptr && ag->controller)
+                            {
+                                ag->controller->SyncMotionFromInstance(true);
+                            }
+                        }
+                    }
+                    ImGui::SameLine();
+                }
+                const bool isInteractive = (st.stationType.rfind("HandIK_", 0) == 0 ||
+                                            st.stationType.rfind("TwoHandIK_", 0) == 0 ||
+                                            st.stationType == "ClimbIK_Ladder" ||
+                                            st.stationType == "ClimbIK_RockFace" ||
+                                            st.stationType == "FullBodyIK_Seat");
+                if (isInteractive && targetChar)
+                {
+                    if (ImGui::SmallButton("Interact"))
+                    {
+                        mIKInteractionSystem->StartStation(*targetChar, static_cast<int>(si), false);
+                    }
+                    ImGui::SameLine();
+                }
+                ImGui::Text("%s (%s)", st.name.c_str(), st.stationType.c_str());
+                ImGui::PopID();
+            }
+            ImGui::TreePop();
+        }
+
+        auto& props = mIKInteractionSystem->Props();
+        if (!props.empty() && ImGui::TreeNode("Dynamic Props"))
+        {
+            bool edited = false;
+            for (size_t pi = 0; pi < props.size(); ++pi)
+            {
+                InteractiveProp& p = props[pi];
+                ImGui::PushID(static_cast<int>(pi));
+                ImGui::Text("%s%s%s",
+                            p.name.c_str(),
+                            p.propEntityId != kInvalidEntityId ? " [Mesh]" : " [Proxy]",
+                            p.attached ? " [Attached]" : "");
+                const bool posLocked = p.attached ||
+                                       (p.kind == InteractivePropKind::DoorHandle && p.pairedDoorLeafIndex >= 0) ||
+                                       (p.kind == InteractivePropKind::GazeTarget && is.animateGazeTarget);
+                ImGui::BeginDisabled(posLocked);
+                if (ImGui::DragFloat3("Pos", &p.position.x, 0.02f))
+                {
+                    edited = true;
+                }
+                ImGui::EndDisabled();
+                if (p.kind == InteractivePropKind::DoorLeaf)
+                {
+                    if (ImGui::SliderFloat("Door Open (deg)", &p.doorOpenAngleDeg, 0.0f, 95.0f, "%.1f"))
+                    {
+                        edited = true;
+                    }
+                }
+                else if (p.kind == InteractivePropKind::DoorHandle)
+                {
+                    if (ImGui::SliderFloat("Lever Angle (deg)", &p.leverAngleDeg, 0.0f, 45.0f, "%.1f"))
+                    {
+                        edited = true;
+                    }
+                }
+                ImGui::PopID();
+            }
+            if (edited)
+            {
+                mIKInteractionSystem->ApplyManualPropEdits(modInstData);
+            }
+            if (ImGui::Button("Reset Props"))
+            {
+                mIKInteractionSystem->ResetProps(&modInstData);
+            }
+            ImGui::TreePop();
+        }
+
+        ImGui::TreePop();
+    }
+
+    // Selected character rig editor, solver hot-swap, manual target sandbox & live telemetry
+    std::shared_ptr<ModelInstance> selectedInst;
+    if (modInstData.miSelectedInstance >= 0 &&
+        modInstData.miSelectedInstance < static_cast<int>(modInstData.miModelInstances.size()))
+    {
+        const auto& cand = modInstData.miModelInstances[static_cast<size_t>(modInstData.miSelectedInstance)];
+        if (cand && cand->GetModel() && cand->GetModel()->HasIKRig())
+        {
+            selectedInst = cand;
+        }
+    }
+    if (!selectedInst && !modInstData.miModelInstances.empty())
+    {
+        for (const auto& inst : modInstData.miModelInstances)
+        {
+            if (inst && inst->GetModel() && inst->GetModel()->HasIKRig())
+            {
+                selectedInst = inst;
+                break;
+            }
+        }
+    }
+
+    if (selectedInst && selectedInst->GetModel() && selectedInst->GetModel()->HasIKRig())
+    {
+        Model& model = *selectedInst->GetModel();
+        IKRigAsset& rig = model.MutableIKRig();
+        AnimGraphInstance* graph = selectedInst->GetGraph();
+
+        // Live Telemetry table
+        if (graph != nullptr && !graph->IKTargets().telemetry.empty())
+        {
+            if (ImGui::TreeNodeEx("Live Telemetry (Selected)", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                if (ImGui::BeginTable("IKTelemetry", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit))
+                {
+                    ImGui::TableSetupColumn("Chain");
+                    ImGui::TableSetupColumn("Solver");
+                    ImGui::TableSetupColumn("Exec");
+                    ImGui::TableSetupColumn("Iter");
+                    ImGui::TableSetupColumn("Err(mm)");
+                    ImGui::TableSetupColumn("Time(us)");
+                    ImGui::TableHeadersRow();
+                    for (const IKSolverTelemetry& tel : graph->IKTargets().telemetry)
+                    {
+                        ImGui::TableNextRow();
+                        ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted(tel.chainName.c_str());
+                        ImGui::TableSetColumnIndex(1); ImGui::TextUnformatted(IKSolverTypeName(tel.solver));
+                        ImGui::TableSetColumnIndex(2); ImGui::TextUnformatted(tel.ranOnGpu ? "GPU" : "CPU");
+                        ImGui::TableSetColumnIndex(3); ImGui::Text("%d%s", tel.iterations, tel.hitLimit ? "*" : "");
+                        ImGui::TableSetColumnIndex(4); ImGui::Text("%.2f", tel.positionErrorMm);
+                        ImGui::TableSetColumnIndex(5); ImGui::Text("%.1f", tel.solveTimeUs);
+                    }
+                    ImGui::EndTable();
+                }
+                ImGui::TreePop();
+            }
+        }
+
+        // Chains & Solver Hot-Swap + Manual Target Sandbox
+        if (ImGui::TreeNodeEx("Chains & Solver Hot-Swap", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            static const char* kSolverNames[] = {"TwoBone", "Aim", "CCD", "FABRIK", "Spline", "PBIK", "JacobianDLS"};
+            int deleteIdx = -1;
+            for (size_t ci = 0; ci < rig.Chains().size(); ++ci)
+            {
+                IKChainDesc& ch = rig.Chains()[ci];
+                ImGui::PushID(static_cast<int>(ci));
+                const bool open = ImGui::TreeNode(ch.name.c_str(), "%s [%s]%s",
+                                                  ch.name.c_str(), IKSolverTypeName(ch.solver), ch.enabled ? "" : " (off)");
+                if (open)
+                {
+                    ImGui::Checkbox("Enabled", &ch.enabled);
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Delete Chain"))
+                    {
+                        deleteIdx = static_cast<int>(ci);
+                    }
+
+                    int solverIdx = static_cast<int>(ch.solver);
+                    if (ImGui::Combo("Solver", &solverIdx, kSolverNames, IM_ARRAYSIZE(kSolverNames)))
+                    {
+                        ch.solver = static_cast<IKSolverType>(solverIdx);
+                    }
+                    ImGui::SliderFloat("Weight", &ch.weight, 0.0f, 1.0f, "%.2f");
+                    if (ch.solver == IKSolverType::TwoBone)
+                    {
+                        ImGui::SliderFloat("Soft Ext Start", &ch.softExtensionStart, 0.80f, 0.999f, "%.3f");
+                        ImGui::Checkbox("Allow Stretch", &ch.allowStretch);
+                        if (ch.allowStretch)
+                        {
+                            ImGui::SliderFloat("Max Stretch", &ch.maxStretchRatio, 1.0f, 1.25f, "%.3f");
+                        }
+                        ImGui::DragFloat3("Pole Dir (Local)", &ch.defaultPoleLocal.x, 0.05f);
+                    }
+                    else if (ch.solver == IKSolverType::Aim)
+                    {
+                        if (ImGui::DragFloat3("Aim Axis", &ch.aimAxis.x, 0.02f))
+                        {
+                            if (glm::length(ch.aimAxis) < 1e-4f)
+                            {
+                                ch.aimAxis = rig.Metrics().headAimAxis;
+                            }
+                        }
+                        ImGui::SliderFloat("Clamp Angle", &ch.clampAngleDeg, 5.0f, 120.0f, "%.1f");
+                        ImGui::SliderFloat("Dead Zone", &ch.deadZoneDeg, 0.0f, 25.0f, "%.1f");
+                        ImGui::SliderFloat("Fade Out", &ch.fadeOutAngleDeg, 45.0f, 175.0f, "%.1f");
+                    }
+                    else if (ch.solver == IKSolverType::Spline)
+                    {
+                        ImGui::SliderFloat("Spline Tangent Scale", &ch.splineTangentScale, 0.05f, 1.5f, "%.2f");
+                        ImGui::SliderFloat("Twist Distribution", &ch.splineTwistDistribution, 0.0f, 1.0f, "%.2f");
+                        ImGui::Checkbox("Preserve Bone Length", &ch.splinePreserveLength);
+                        ImGui::Checkbox("Allow Stretch", &ch.allowStretch);
+                        if (ch.allowStretch)
+                        {
+                            ImGui::SliderFloat("Max Stretch", &ch.maxStretchRatio, 1.0f, 1.35f, "%.2f");
+                        }
+                    }
+                    else if (ch.solver == IKSolverType::JacobianDLS)
+                    {
+                        ImGui::SliderInt("Max Iterations", &ch.maxIterations, 1, 40);
+                        ImGui::SliderFloat("Tolerance (m)", &ch.tolerance, 0.0005f, 0.02f, "%.4f");
+                        ImGui::SliderFloat("Damping Lambda", &ch.dampingLambda, 0.01f, 1.0f, "%.2f");
+                        ImGui::SliderFloat("Null-Space Weight", &ch.jacobianNullSpaceWeight, 0.0f, 0.5f, "%.2f");
+                        ImGui::SliderFloat("Step Scale", &ch.jacobianStepScale, 0.1f, 1.0f, "%.2f");
+                    }
+                    else if (ch.solver == IKSolverType::PBIK)
+                    {
+                        ImGui::SliderInt("Max Iterations", &ch.maxIterations, 1, 40);
+                        ImGui::SliderFloat("Tolerance (m)", &ch.tolerance, 0.0005f, 0.02f, "%.4f");
+                    }
+                    else
+                    {
+                        ImGui::SliderInt("Max Iterations", &ch.maxIterations, 1, 40);
+                        ImGui::SliderFloat("Tolerance (m)", &ch.tolerance, 0.0005f, 0.02f, "%.4f");
+                        ImGui::SliderFloat("Damping Lambda", &ch.dampingLambda, 0.01f, 1.0f, "%.2f");
+                    }
+
+                    // Editable Target Key
+                    {
+                        char tgtBuf[64] = {};
+                        std::snprintf(tgtBuf, sizeof(tgtBuf), "%s", ch.targetName.c_str());
+                        if (ImGui::InputText("Target Key", tgtBuf, sizeof(tgtBuf)))
+                        {
+                            ch.targetName = tgtBuf;
+                        }
+                    }
+
+                    // Manual Target Sandbox Override (Decision 5A)
+                    if (graph != nullptr && !ch.targetName.empty())
+                    {
+                        IKTargetContext& ctx = graph->IKTargets();
+                        IKTarget& ov = ctx.manualOverrides[ch.targetName];
+                        bool wasActive = ov.active;
+                        if (ImGui::Checkbox("Manual Target Override", &ov.active))
+                        {
+                            if (ov.active && !wasActive)
+                            {
+                                // Seed from current live target or character root + offset
+                                if (auto it = ctx.targets.find(ch.targetName); it != ctx.targets.end() && it->second.active)
+                                {
+                                    ov.position = it->second.position;
+                                }
+                                else
+                                {
+                                    ov.position = selectedInst->GetWorldPosition() + glm::vec3(0.0f, 1.0f, -0.4f);
+                                }
+                                ov.additiveTerrainDelta = false;
+                                ov.weight = 1.0f;
+                            }
+                        }
+                        if (ov.active)
+                        {
+                            ImGui::DragFloat3("Target Pos (World)", &ov.position.x, 0.02f);
+                            ImGui::SliderFloat("Target Weight", &ov.weight, 0.0f, 1.0f, "%.2f");
+                        }
+                    }
+
+                    // Iter 3: Visual Bone List Editor (reorder, remove, append from skeleton dropdown)
+                    if (ImGui::TreeNode("Edit Bones"))
+                    {
+                        bool bonesChanged = false;
+                        for (size_t bi = 0; bi < ch.bones.size(); ++bi)
+                        {
+                            ImGui::PushID(static_cast<int>(bi));
+                            ImGui::Text("%zu. %s", bi, ch.bones[bi].c_str());
+                            ImGui::SameLine();
+                            if (bi > 0 && ImGui::SmallButton("^"))
+                            {
+                                std::swap(ch.bones[bi], ch.bones[bi - 1]);
+                                if (bi < ch.boneWeights.size()) std::swap(ch.boneWeights[bi], ch.boneWeights[bi - 1]);
+                                bonesChanged = true;
+                            }
+                            ImGui::SameLine();
+                            if (bi + 1 < ch.bones.size() && ImGui::SmallButton("v"))
+                            {
+                                std::swap(ch.bones[bi], ch.bones[bi + 1]);
+                                if (bi + 1 < ch.boneWeights.size()) std::swap(ch.boneWeights[bi], ch.boneWeights[bi + 1]);
+                                bonesChanged = true;
+                            }
+                            ImGui::SameLine();
+                            if (ch.bones.size() > 2 && ImGui::SmallButton("X"))
+                            {
+                                ch.bones.erase(ch.bones.begin() + static_cast<ptrdiff_t>(bi));
+                                if (bi < ch.boneWeights.size())
+                                {
+                                    ch.boneWeights.erase(ch.boneWeights.begin() + static_cast<ptrdiff_t>(bi));
+                                }
+                                bonesChanged = true;
+                                ImGui::PopID();
+                                break;
+                            }
+                            if (ch.solver == IKSolverType::Aim && bi < ch.boneWeights.size())
+                            {
+                                ImGui::SameLine();
+                                ImGui::SetNextItemWidth(70.0f);
+                                ImGui::SliderFloat("##bw", &ch.boneWeights[bi], 0.0f, 1.0f, "%.2f");
+                            }
+                            ImGui::PopID();
+                        }
+                        const auto& nodes = model.GetNodeList();
+                        if (!nodes.empty())
+                        {
+                            static int pickBoneIdx = 0;
+                            pickBoneIdx = std::clamp(pickBoneIdx, 0, static_cast<int>(nodes.size()) - 1);
+                            const char* preview = nodes[static_cast<size_t>(pickBoneIdx)]
+                                                          ? nodes[static_cast<size_t>(pickBoneIdx)]->GetNodeName().c_str()
+                                                          : "";
+                            ImGui::SetNextItemWidth(160.0f);
+                            if (ImGui::BeginCombo("##appendBone", preview))
+                            {
+                                for (size_t ni = 0; ni < nodes.size(); ++ni)
+                                {
+                                    if (!nodes[ni]) continue;
+                                    const bool sel = (static_cast<int>(ni) == pickBoneIdx);
+                                    if (ImGui::Selectable(nodes[ni]->GetNodeName().c_str(), sel))
+                                    {
+                                        pickBoneIdx = static_cast<int>(ni);
+                                    }
+                                }
+                                ImGui::EndCombo();
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::SmallButton("Append Bone") && nodes[static_cast<size_t>(pickBoneIdx)])
+                            {
+                                ch.bones.push_back(nodes[static_cast<size_t>(pickBoneIdx)]->GetNodeName());
+                                if (!ch.boneWeights.empty()) ch.boneWeights.push_back(0.5f);
+                                bonesChanged = true;
+                            }
+                        }
+                        if (bonesChanged)
+                        {
+                            rig.Resolve(model);
+                            mIKStatus = "Updated chain bones & re-resolved rig.";
+                        }
+                        ImGui::TreePop();
+                    }
+                    ImGui::TreePop();
+                }
+                ImGui::PopID();
+            }
+            if (deleteIdx >= 0)
+            {
+                rig.Chains().erase(rig.Chains().begin() + deleteIdx);
+            }
+
+            // Iter 3 (Decision 4A): One-Click Multi-Solver Comparison Benchmark on the exact same pre-IK pose
+            if (graph != nullptr)
+            {
+                const bool benchOpen = ImGui::TreeNode("One-Click Solver Benchmark");
+                graph->IKTargets().capturePreIKPose = benchOpen;
+                if (benchOpen)
+                {
+                    static int benchChainIdx = 0;
+                    static std::string lastBenchName;
+                    static std::string lastBenchKey;
+                    static bool benchWasFullBody = false;
+                    static std::vector<IKSolverTelemetry> benchRows;
+                    const int totalOpts = static_cast<int>(rig.Chains().size()) + 1; // +1 for "FullBody"
+                    benchChainIdx = std::clamp(benchChainIdx, 0, std::max(0, totalOpts - 1));
+                    const bool isFullBodyBench = (benchChainIdx == static_cast<int>(rig.Chains().size()));
+                    const char* curLabel = isFullBodyBench ? "FullBody (Multi-Effector)"
+                                                           : rig.Chains()[static_cast<size_t>(benchChainIdx)].name.c_str();
+                    const std::string curKey = isFullBodyBench
+                                                       ? std::string("__FullBody__")
+                                                       : (std::to_string(benchChainIdx) + ":" + curLabel);
+                    if (!benchRows.empty() && curKey != lastBenchKey)
+                    {
+                        benchRows.clear();
+                    }
+                    if (ImGui::BeginCombo("Benchmark Target", curLabel))
+                    {
+                        for (size_t ci = 0; ci < rig.Chains().size(); ++ci)
+                        {
+                            ImGui::PushID(static_cast<int>(ci));
+                            if (ImGui::Selectable(rig.Chains()[ci].name.c_str(), static_cast<int>(ci) == benchChainIdx))
+                            {
+                                benchChainIdx = static_cast<int>(ci);
+                            }
+                            ImGui::PopID();
+                        }
+                        ImGui::PushID(-1);
+                        if (ImGui::Selectable("FullBody (Multi-Effector)", isFullBodyBench))
+                        {
+                            benchChainIdx = static_cast<int>(rig.Chains().size());
+                        }
+                        ImGui::PopID();
+                        ImGui::EndCombo();
+                    }
+                    if (ImGui::Button("Run Solver Comparison"))
+                    {
+                        benchRows.clear();
+                        lastBenchName = curLabel;
+                        lastBenchKey = curKey;
+                        benchWasFullBody = isFullBodyBench;
+                        const IKTargetContext& ctx = graph->IKTargets();
+                        const std::vector<Transform>& basePoseVec =
+                                (ctx.preIKPoseSnapshot.size() == model.GetBindPose().size())
+                                        ? ctx.preIKPoseSnapshot
+                                        : model.GetBindPose();
+
+                        if (isFullBodyBench)
+                        {
+                            for (IKSolverType st : {IKSolverType::PBIK, IKSolverType::JacobianDLS})
+                            {
+                                std::vector<Transform> tmp = basePoseVec;
+                                Pose pView{tmp.data(), static_cast<uint32_t>(tmp.size())};
+                                benchRows.push_back(SolveFullBodyIK(model, rig, ctx, pView, st, 1.0f));
+                            }
+                        }
+                        else
+                        {
+                            const IKChainDesc& ch = rig.Chains()[static_cast<size_t>(benchChainIdx)];
+                            IKTarget benchTarget;
+                            if (const IKTarget* live = ctx.FindTarget(ch.targetName); live != nullptr && live->active)
+                            {
+                                benchTarget = *live;
+                                if (benchTarget.additiveTerrainDelta && !ch.nodeIndices.empty())
+                                {
+                                    std::vector<Transform> tmpBase = basePoseVec;
+                                    Pose baseView{tmpBase.data(), static_cast<uint32_t>(tmpBase.size())};
+                                    std::vector<glm::mat4> globals;
+                                    ComputeModelSpaceGlobals(model.GetNodeParentIndices(), model.GetBindPose(), baseView, globals);
+                                    const int32_t endNode = ch.nodeIndices.back();
+                                    if (endNode >= 0 && static_cast<size_t>(endNode) < globals.size())
+                                    {
+                                        const glm::vec3 pEndAnim = glm::vec3(globals[static_cast<size_t>(endNode)][3]);
+                                        const float invScale = ctx.instanceScale > 1e-4f ? (1.0f / ctx.instanceScale) : 1.0f;
+                                        const glm::vec3 targetModel = pEndAnim + glm::vec3(0.0f, benchTarget.terrainDeltaY * invScale, 0.0f);
+                                        benchTarget.position = glm::vec3(ctx.instanceWorld * glm::vec4(targetModel, 1.0f));
+                                    }
+                                    benchTarget.additiveTerrainDelta = false;
+                                }
+                            }
+                            else
+                            {
+                                // Synthetic reachable sandbox target in front of character if chain has no active target
+                                benchTarget.active = true;
+                                benchTarget.weight = 1.0f;
+                                benchTarget.position = selectedInst->GetWorldPosition() + glm::vec3(0.25f, 1.15f, -0.42f);
+                            }
+                            std::vector<IKSolverType> candidates = {
+                                    IKSolverType::CCD,
+                                    IKSolverType::FABRIK,
+                                    IKSolverType::Spline,
+                                    IKSolverType::PBIK,
+                                    IKSolverType::JacobianDLS,
+                            };
+                            if (ch.nodeIndices.size() == 3)
+                            {
+                                candidates.insert(candidates.begin(), IKSolverType::TwoBone);
+                            }
+                            if (ch.solver == IKSolverType::Aim || ch.name == "LookAt")
+                            {
+                                candidates.insert(candidates.begin(), IKSolverType::Aim);
+                            }
+                            for (IKSolverType st : candidates)
+                            {
+                                std::vector<Transform> tmp = basePoseVec;
+                                Pose pView{tmp.data(), static_cast<uint32_t>(tmp.size())};
+                                IKChainDesc copy = ch;
+                                copy.enabled = true;
+                                copy.solver = st;
+                                benchRows.push_back(SolveChainIK(model, rig, copy, benchTarget, ctx.instanceWorldInv, pView));
+                            }
+                        }
+                    }
+                    if (!benchRows.empty())
+                    {
+                        ImGui::TextDisabled("Comparison: %s (same pre-IK pose & target)", lastBenchName.c_str());
+                        if (ImGui::BeginTable("IKBenchTable", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit))
+                        {
+                            ImGui::TableSetupColumn("Solver");
+                            ImGui::TableSetupColumn("Iter");
+                            ImGui::TableSetupColumn("Err");
+                            ImGui::TableSetupColumn("Time(us)");
+                            ImGui::TableSetupColumn("Lim");
+                            ImGui::TableSetupColumn("Action");
+                            ImGui::TableHeadersRow();
+                            for (size_t ri = 0; ri < benchRows.size(); ++ri)
+                            {
+                                const IKSolverTelemetry& r = benchRows[ri];
+                                ImGui::TableNextRow();
+                                ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted(IKSolverTypeName(r.solver));
+                                ImGui::TableSetColumnIndex(1); ImGui::Text("%d", r.iterations);
+                                ImGui::TableSetColumnIndex(2);
+                                if (r.solver == IKSolverType::Aim)
+                                {
+                                    ImGui::Text("%.2f deg", r.angleErrorDeg);
+                                }
+                                else
+                                {
+                                    ImGui::Text("%.2f mm", r.positionErrorMm);
+                                }
+                                ImGui::TableSetColumnIndex(3); ImGui::Text("%.1f", r.solveTimeUs);
+                                ImGui::TableSetColumnIndex(4); ImGui::TextUnformatted(r.hitLimit ? "Yes" : "No");
+                                ImGui::TableSetColumnIndex(5);
+                                ImGui::PushID(static_cast<int>(ri));
+                                if (ImGui::SmallButton("Apply"))
+                                {
+                                    if (benchWasFullBody)
+                                    {
+                                        if (r.solver == IKSolverType::PBIK || r.solver == IKSolverType::JacobianDLS)
+                                        {
+                                            s.enableFullBodyIK = true;
+                                            s.fullBodySolver = r.solver;
+                                        }
+                                    }
+                                    else if (benchChainIdx < static_cast<int>(rig.Chains().size()))
+                                    {
+                                        rig.Chains()[static_cast<size_t>(benchChainIdx)].solver = r.solver;
+                                    }
+                                }
+                                ImGui::PopID();
+                            }
+                            ImGui::EndTable();
+                        }
+                    }
+                    ImGui::TreePop();
+                }
+            }
+
+            // Add Chain form
+            if (ImGui::TreeNode("Add Custom Chain"))
+            {
+                static char newChainName[64] = "CustomChain";
+                static char newTargetName[64] = "CustomTarget";
+                static char newBonesCsv[256] = "upperarm_r,lowerarm_r,hand_r";
+                static int newSolver = 2; // CCD
+                ImGui::InputText("Name", newChainName, sizeof(newChainName));
+                ImGui::InputText("Target Key", newTargetName, sizeof(newTargetName));
+                ImGui::Combo("Solver##new", &newSolver, kSolverNames, IM_ARRAYSIZE(kSolverNames));
+                ImGui::InputText("Bones (CSV)", newBonesCsv, sizeof(newBonesCsv));
+                if (ImGui::Button("Add Chain"))
+                {
+                    IKChainDesc nc;
+                    nc.name = newChainName;
+                    nc.targetName = newTargetName;
+                    nc.solver = static_cast<IKSolverType>(newSolver);
+                    std::string csv(newBonesCsv);
+                    size_t start = 0;
+                    while (start < csv.size())
+                    {
+                        size_t comma = csv.find(',', start);
+                        std::string tok = csv.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+                        while (!tok.empty() && tok.front() == ' ') tok.erase(tok.begin());
+                        while (!tok.empty() && tok.back() == ' ') tok.pop_back();
+                        if (!tok.empty()) nc.bones.push_back(tok);
+                        if (comma == std::string::npos) break;
+                        start = comma + 1;
+                    }
+                    if (!nc.name.empty() && !nc.bones.empty())
+                    {
+                        rig.Chains().push_back(std::move(nc));
+                        rig.Resolve(model);
+                        mIKStatus = "Added chain & resolved bones.";
+                    }
+                }
+                ImGui::TreePop();
+            }
+            ImGui::TreePop();
+        }
+
+        // Joint Limits & Twist Drivers
+        if (ImGui::TreeNode("Joint Limits & Twist Drivers"))
+        {
+            if (ImGui::TreeNode("Joint Limits"))
+            {
+                for (size_t li = 0; li < rig.JointLimits().size(); ++li)
+                {
+                    IKJointLimit& lim = rig.JointLimits()[li];
+                    ImGui::PushID(static_cast<int>(li));
+                    if (ImGui::TreeNode(lim.bone.c_str(), "%s (%s)", lim.bone.c_str(),
+                                        lim.type == IKLimitType::Hinge ? "Hinge" : "SwingTwist"))
+                    {
+                        if (lim.type == IKLimitType::Hinge)
+                        {
+                            if (ImGui::SliderFloat("Min Deg", &lim.minAngleDeg, -180.0f, 180.0f, "%.1f"))
+                            {
+                                lim.maxAngleDeg = std::max(lim.maxAngleDeg, lim.minAngleDeg);
+                            }
+                            if (ImGui::SliderFloat("Max Deg", &lim.maxAngleDeg, -180.0f, 180.0f, "%.1f"))
+                            {
+                                lim.minAngleDeg = std::min(lim.minAngleDeg, lim.maxAngleDeg);
+                            }
+                        }
+                        else
+                        {
+                            ImGui::SliderFloat("Swing +X", &lim.swingPosXDeg, 0.0f, 160.0f, "%.1f");
+                            ImGui::SliderFloat("Swing -X", &lim.swingNegXDeg, 0.0f, 160.0f, "%.1f");
+                            ImGui::SliderFloat("Swing +Z", &lim.swingPosZDeg, 0.0f, 160.0f, "%.1f");
+                            ImGui::SliderFloat("Swing -Z", &lim.swingNegZDeg, 0.0f, 160.0f, "%.1f");
+                            ImGui::SliderFloat("Twist Min", &lim.twistMinDeg, -160.0f, 0.0f, "%.1f");
+                            ImGui::SliderFloat("Twist Max", &lim.twistMaxDeg, 0.0f, 160.0f, "%.1f");
+                        }
+                        ImGui::SliderFloat("Stiffness", &lim.stiffness, 0.0f, 1.0f, "%.2f");
+                        ImGui::SliderFloat("Softness", &lim.softness, 0.0f, 1.0f, "%.2f");
+                        ImGui::TreePop();
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::TreePop();
+            }
+            if (ImGui::TreeNode("Twist Drivers"))
+            {
+                for (size_t ti = 0; ti < rig.TwistDrivers().size(); ++ti)
+                {
+                    IKTwistDriver& td = rig.TwistDrivers()[ti];
+                    ImGui::PushID(static_cast<int>(ti));
+                    ImGui::SliderFloat(td.drivenBone.c_str(), &td.ratio, -1.0f, 1.0f, "%.2f");
+                    ImGui::PopID();
+                }
+                ImGui::TreePop();
+            }
+            ImGui::TreePop();
+        }
+
+        // Explicit .ik.json persistence buttons
+        if (ImGui::Button("Save .ik.json"))
+        {
+            std::string err;
+            mIKStatus = model.SaveIKRig(err) ? "Saved .ik.json" : ("Save failed: " + err);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Reload .ik.json"))
+        {
+            std::string err;
+            if (model.ReloadIKRig(err))
+            {
+                mIKSystem->ResetRuntimeState();
+                mIKStatus = "Reloaded .ik.json";
+            }
+            else
+            {
+                mIKStatus = "Reload failed: " + err;
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Reset Chains"))
+        {
+            rig.RebuildDefaultChainsFromSemantics();
+            rig.Resolve(model);
+            mIKStatus = "Reset chains to defaults.";
+        }
+        if (!mIKStatus.empty())
+        {
+            ImGui::TextDisabled("%s", mIKStatus.c_str());
+        }
+    }
+    else
+    {
+        ImGui::TextDisabled("No character with .ik.json selected.");
+    }
+    ImGui::EndDisabled();
 }
 
 void UserInterface::Render(RRenderData& renderData)

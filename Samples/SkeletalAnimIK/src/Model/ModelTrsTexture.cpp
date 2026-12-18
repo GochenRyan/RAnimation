@@ -9,6 +9,7 @@
 #include <Model/TrsSource.h>
 #include <Model/UsdModelLoader.h>
 #include <TrsTexture/TrsTextureFile.h>
+#include <TrsTexture/TwistBakeHelper.h>
 
 using namespace RAnimation;
 
@@ -36,7 +37,16 @@ void Model::loadTrsTextureCpu(const UsdLoadedModel& loaded, const std::string& a
     // The fingerprint covers the source data plus the header fields that change texel contents; those
     // header fields come from the file so a --rate override is not mistaken for a stale bake.
     const TrsSourceView view = BuildTrsSourceView(loaded);
-    const uint64_t expected = ComputeTrsSourceFingerprint(view, header.Version, header.Layout, header.SampleRate);
+    std::unordered_map<std::string, int32_t> nodeIndexByName;
+    nodeIndexByName.reserve(loaded.nodes.size());
+    for (size_t i = 0; i < loaded.nodes.size(); ++i)
+    {
+        nodeIndexByName[loaded.nodes[i].name] = static_cast<int32_t>(i);
+    }
+    const auto twistDrivers = LoadTwistDriversFromIkJson(IkConfigPathForAsset(assetPath), nodeIndexByName);
+    const uint64_t expected = FoldTwistDriversIntoFingerprint(
+            ComputeTrsSourceFingerprint(view, header.Version, header.Layout, header.SampleRate),
+            twistDrivers);
     result = LoadTrsTex(mTrsTexPath, mTrsTexCpu, expected);
     if (!result.bOk)
     {

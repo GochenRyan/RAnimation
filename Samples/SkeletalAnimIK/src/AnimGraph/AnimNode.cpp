@@ -7,6 +7,9 @@
 
 #include <AnimGraph/AnimGraphInstance.h>
 #include <AnimGraph/PoseBlend.h>
+#include <IK/HandReach.h>
+#include <IK/IKMath.h>
+#include <IK/IKSolvers.h>
 #include <MemStack/MemStack.h>
 #include <Model/ClipSampling.h>
 #include <Model/Model.h>
@@ -365,6 +368,16 @@ namespace RAnimation
                            model->GetChannelToNodeTable(static_cast<size_t>(p.Desc().clipIndex)),
                            ClipSecondsToFrames(clip, p.Time()),
                            child.OutPose.bones);
+            if (p.Desc().consumeRootMotion && clip.HasRootMotion())
+            {
+                const int32_t rootNode = model->HasIKRig() ? model->GetIKRig().FindSemanticNode("root") : model->FindNodeIndex("root");
+                if (rootNode >= 0 && static_cast<uint32_t>(rootNode) < child.OutPose.count &&
+                    static_cast<size_t>(rootNode) < model->GetBindPose().size())
+                {
+                    child.OutPose.bones[rootNode].T = model->GetBindPose()[static_cast<size_t>(rootNode)].T;
+                    child.OutPose.bones[rootNode].R = model->GetBindPose()[static_cast<size_t>(rootNode)].R;
+                }
+            }
             acc.Add(child.OutPose, p.Weight());
         }
         acc.Finish();
@@ -695,6 +708,134 @@ namespace RAnimation
         }
     }
 
+    // ---- AdditiveBlend ----------------------------------------------------------------------------------
+
+    void AdditiveBlend::Initialize_AnyThread(const InitContext& C)
+    {
+        Base.Initialize(C);
+        Additive.Initialize(C);
+        if (Ref.IsLinked())
+        {
+            Ref.Initialize(C);
+        }
+    }
+
+    void AdditiveBlend::CacheBones_AnyThread(const CacheBonesContext& C)
+    {
+        Base.CacheBones(C);
+        Additive.CacheBones(C);
+        if (Ref.IsLinked())
+        {
+            Ref.CacheBones(C);
+        }
+    }
+
+    void AdditiveBlend::GatherLinks(std::vector<PoseLink*>& outLinks)
+    {
+        outLinks.push_back(&Base);
+        outLinks.push_back(&Additive);
+        outLinks.push_back(&Ref);
+    }
+
+    void AdditiveBlend::Update_AnyThread(const UpdateContext& C)
+    {
+        const float alpha = std::clamp(Alpha, 0.0f, 1.0f);
+        Base.Update(C);
+        Additive.Update(C.FractionalWeight(alpha));
+        if (Ref.IsLinked())
+        {
+            Ref.Update(C.FractionalWeight(alpha));
+        }
+    }
+
+    void AdditiveBlend::Evaluate_AnyThread(PoseContext& C)
+    {
+        const float alpha = std::clamp(Alpha, 0.0f, 1.0f);
+        if (alpha <= TwoWayBlend::kSmallestRelevantWeight || !Additive.IsLinked())
+        {
+            Base.Evaluate(C);
+            return;
+        }
+
+        PoseContext baseCtx = C.Child();
+        PoseContext addCtx = C.Child();
+        PoseContext refCtx = C.Child();
+        Base.Evaluate(baseCtx);
+        Additive.Evaluate(addCtx);
+        if (Ref.IsLinked())
+        {
+            Ref.Evaluate(refCtx);
+        }
+        else
+        {
+            FillBindPose(refCtx);
+        }
+
+        const uint32_t count = C.OutPose.count;
+        const Model* model = C.Instance != nullptr ? C.Instance->GetModel() : nullptr;
+
+        if (!bMeshSpace || model == nullptr || model->GetNodeParentIndices().size() < count)
+        {
+            // Local Space Additive: out = base * slerp(I, inv(ref) * add, alpha)
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                const Transform& b = baseCtx.OutPose[i];
+                const Transform& a = addCtx.OutPose[i];
+                const Transform& r = refCtx.OutPose[i];
+
+                Transform out;
+                out.T = b.T + (a.T - r.T) * alpha;
+                const glm::vec3 safeRefS = glm::max(r.S, glm::vec3(1e-4f));
+                out.S = b.S * glm::mix(glm::vec3(1.0f), a.S / safeRefS, alpha);
+
+                glm::quat deltaR = glm::normalize(glm::inverse(glm::normalize(r.R)) * glm::normalize(a.R));
+                if (deltaR.w < 0.0f)
+                {
+                    deltaR = -deltaR;
+                }
+                const glm::quat scaledDelta = glm::normalize(glm::slerp(glm::quat(1.0f, 0.0f, 0.0f, 0.0f), deltaR, alpha));
+                out.R = glm::normalize(glm::normalize(b.R) * scaledDelta);
+                C.OutPose[i] = out;
+            }
+            return;
+        }
+
+        // Mesh Space Additive: apply rotation delta in model space so torso yaw preserves aim orientation.
+        const std::vector<int32_t>& parents = model->GetNodeParentIndices();
+        std::vector<glm::quat> qBaseGlob(count);
+        std::vector<glm::quat> qAddGlob(count);
+        std::vector<glm::quat> qRefGlob(count);
+        std::vector<glm::quat> qOutGlob(count);
+
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            const int32_t p = parents[i];
+            const bool hasP = (p >= 0 && static_cast<uint32_t>(p) < i);
+            const Transform& b = baseCtx.OutPose[i];
+            const Transform& a = addCtx.OutPose[i];
+            const Transform& r = refCtx.OutPose[i];
+
+            qBaseGlob[i] = hasP ? glm::normalize(qBaseGlob[static_cast<size_t>(p)] * glm::normalize(b.R)) : glm::normalize(b.R);
+            qAddGlob[i] = hasP ? glm::normalize(qAddGlob[static_cast<size_t>(p)] * glm::normalize(a.R)) : glm::normalize(a.R);
+            qRefGlob[i] = hasP ? glm::normalize(qRefGlob[static_cast<size_t>(p)] * glm::normalize(r.R)) : glm::normalize(r.R);
+
+            glm::quat deltaMesh = glm::normalize(qAddGlob[i] * glm::inverse(qRefGlob[i]));
+            if (deltaMesh.w < 0.0f)
+            {
+                deltaMesh = -deltaMesh;
+            }
+            const glm::quat scaledMesh = glm::normalize(glm::slerp(glm::quat(1.0f, 0.0f, 0.0f, 0.0f), deltaMesh, alpha));
+            qOutGlob[i] = glm::normalize(scaledMesh * qBaseGlob[i]);
+
+            Transform out;
+            out.T = b.T + (a.T - r.T) * alpha;
+            const glm::vec3 safeRefS = glm::max(r.S, glm::vec3(1e-4f));
+            out.S = b.S * glm::mix(glm::vec3(1.0f), a.S / safeRefS, alpha);
+            out.R = hasP ? glm::normalize(glm::inverse(qOutGlob[static_cast<size_t>(p)]) * qOutGlob[i]) : qOutGlob[i];
+            C.OutPose[i] = out;
+        }
+    }
+
     // ---- SaveCachedPose / UseCachedPose -----------------------------------------------------------------
 
     void SaveCachedPose::Initialize_AnyThread(const InitContext& C)
@@ -741,5 +882,337 @@ namespace RAnimation
             return;
         }
         Source->Evaluate_AnyThread(C);
+    }
+
+    // ---- IK Nodes (CPU A-tier evaluation) ---------------------------------------------------------------
+
+    void IKChainNode::Evaluate_AnyThread(PoseContext& C)
+    {
+        Source.Evaluate(C);
+        if (C.Instance == nullptr || Alpha <= 1e-4f)
+        {
+            return;
+        }
+        const Model* model = C.Instance->GetModel();
+        if (model == nullptr || !model->HasIKRig())
+        {
+            return;
+        }
+        IKTargetContext& ctx = C.Instance->IKTargets();
+        if (ctx.capturePreIKPose && ctx.preIKPoseSnapshot.empty() && C.OutPose.bones != nullptr)
+        {
+            ctx.preIKPoseSnapshot.assign(C.OutPose.bones, C.OutPose.bones + C.OutPose.count);
+        }
+        const IKRuntimeSettings* settings = ctx.settings;
+        if (settings != nullptr && !settings->enabled)
+        {
+            return;
+        }
+
+        const IKRigAsset& rig = model->GetIKRig();
+        const IKChainDesc* chain = rig.FindChain(ChainName);
+        if (chain == nullptr || !chain->enabled)
+        {
+            return;
+        }
+
+        // Iter 3 (Decision 1A): when Full-Body Multi-Effector IK is active on A-tier, run the unified
+        // PBIK / JacobianDLS solve on the first limb chain visited (BEFORE LookAtNode and TwistSolverNode)
+        // so pelvis, spine & all active limbs solve together without overwriting LookAt gaze rotations.
+        const bool isLimbChain =
+                (ChainName == "LeftLeg" || ChainName == "RightLeg" || ChainName == "LeftArm" || ChainName == "RightArm");
+        if (ctx.enableFullBodySolver && isLimbChain)
+        {
+            if (!ctx.fullBodySolvedThisFrame)
+            {
+                IKSolverTelemetry fbTel = SolveFullBodyIK(*model, rig, ctx, C.OutPose, ctx.fullBodySolver, 1.0f);
+                ctx.fullBodySolvedThisFrame = true;
+                if (ctx.forcePelvisDrop && std::fabs(ctx.pelvisOffsetY) > 1e-5f)
+                {
+                    ctx.pelvisOffsetApplied = true;
+                    ctx.appliedPelvisDy = ctx.pelvisOffsetY;
+                }
+                if (fbTel.active)
+                {
+                    ctx.telemetry.push_back(std::move(fbTel));
+                }
+            }
+            return;
+        }
+
+        const bool isFootChain = (ChainName == "LeftLeg" || ChainName == "RightLeg");
+
+        // Forced pelvis drop (e.g. FullBodyIK_Seat): apply even if Foot IK is disabled or ungrounded.
+        if (isFootChain && ctx.forcePelvisDrop && !ctx.pelvisOffsetApplied && std::fabs(ctx.pelvisOffsetY) > 1e-5f)
+        {
+            const int32_t pelvisNode = rig.FindSemanticNode("pelvis");
+            if (pelvisNode >= 0 && static_cast<uint32_t>(pelvisNode) < C.OutPose.count)
+            {
+                std::vector<glm::mat4> globals;
+                ComputeModelSpaceGlobals(model->GetNodeParentIndices(), model->GetBindPose(), C.OutPose, globals);
+                const int32_t pIdx = model->GetNodeParentIndices()[static_cast<size_t>(pelvisNode)];
+                const glm::mat4 parentMat =
+                        (pIdx >= 0 && static_cast<size_t>(pIdx) < globals.size()) ? globals[static_cast<size_t>(pIdx)] : glm::mat4(1.0f);
+                const float dy = ctx.pelvisOffsetY;
+                const glm::vec3 localDelta = glm::vec3(glm::inverse(parentMat) * glm::vec4(0.0f, dy, 0.0f, 0.0f));
+                C.OutPose.bones[pelvisNode].T += localDelta;
+                ctx.pelvisOffsetApplied = true;
+                ctx.appliedPelvisDy = dy;
+            }
+        }
+
+        float effAlpha = std::clamp(Alpha, 0.0f, 1.0f);
+        if (isFootChain && settings != nullptr)
+        {
+            if (!settings->enableFootIK)
+            {
+                return;
+            }
+            effAlpha *= std::clamp(settings->footWeight, 0.0f, 1.0f);
+        }
+        if (effAlpha <= 1e-4f)
+        {
+            return;
+        }
+
+        const std::string targetKey = !TargetName.empty() ? TargetName : chain->targetName;
+        const IKTarget* target = ctx.FindTarget(targetKey);
+        if (target == nullptr || !target->active)
+        {
+            return;
+        }
+
+        IKTarget effTarget = *target;
+        effTarget.weight *= effAlpha;
+
+        // Apply smoothed Foot IK pelvis offset once before the first active leg chain solve,
+        // regardless of graph node ordering or whether LeftLeg is disabled / zero-weighted.
+        float appliedPelvisDy = ctx.pelvisOffsetApplied ? ctx.appliedPelvisDy : 0.0f;
+        const int32_t pelvisNode = rig.FindSemanticNode("pelvis");
+        const float effFootWeight = std::clamp(effTarget.weight * chain->weight, 0.0f, 1.0f);
+        if (isFootChain && !ctx.pelvisOffsetApplied && effFootWeight > 1e-4f && std::fabs(ctx.pelvisOffsetY) > 1e-5f)
+        {
+            if (pelvisNode >= 0 && static_cast<uint32_t>(pelvisNode) < C.OutPose.count)
+            {
+                std::vector<glm::mat4> globals;
+                ComputeModelSpaceGlobals(model->GetNodeParentIndices(), model->GetBindPose(), C.OutPose, globals);
+                const int32_t pIdx = model->GetNodeParentIndices()[static_cast<size_t>(pelvisNode)];
+                const glm::mat4 parentMat =
+                        (pIdx >= 0 && static_cast<size_t>(pIdx) < globals.size()) ? globals[static_cast<size_t>(pIdx)] : glm::mat4(1.0f);
+                appliedPelvisDy = ctx.pelvisOffsetY * std::clamp(ctx.pelvisOffsetWeight, 0.0f, 1.0f) * effFootWeight;
+                const glm::vec3 localDelta = glm::vec3(glm::inverse(parentMat) * glm::vec4(0.0f, appliedPelvisDy, 0.0f, 0.0f));
+                C.OutPose.bones[pelvisNode].T += localDelta;
+                ctx.pelvisOffsetApplied = true;
+                ctx.appliedPelvisDy = appliedPelvisDy;
+            }
+        }
+
+        if (effTarget.additiveTerrainDelta && !chain->nodeIndices.empty())
+        {
+            const int32_t endNode = chain->nodeIndices.back();
+            if (endNode >= 0 && static_cast<uint32_t>(endNode) < C.OutPose.count)
+            {
+                std::vector<glm::mat4> globals;
+                ComputeModelSpaceGlobals(model->GetNodeParentIndices(), model->GetBindPose(), C.OutPose, globals);
+                const glm::vec3 pEndShifted = glm::vec3(globals[static_cast<size_t>(endNode)][3]);
+                const glm::vec3 pEndAnim = pEndShifted - glm::vec3(0.0f, appliedPelvisDy, 0.0f);
+                const float invScale = ctx.instanceScale > 1e-4f ? (1.0f / ctx.instanceScale) : 1.0f;
+                const float deltaModelY = effTarget.terrainDeltaY * invScale;
+                const glm::vec3 targetModel = pEndAnim + glm::vec3(0.0f, deltaModelY, 0.0f);
+                effTarget.position = glm::vec3(ctx.instanceWorld * glm::vec4(targetModel, 1.0f));
+                // Avoid tilting foot to ground normal when foot is lifted high in mid-stride.
+                const float footLift = std::max(0.0f, pEndAnim.y - rig.Metrics().footHeightOffset);
+                if (footLift > 0.14f)
+                {
+                    effTarget.hasGroundNormal = false;
+                }
+            }
+        }
+
+        IKChainDesc effChain = *chain;
+        if (!SolverOverride.empty())
+        {
+            effChain.solver = ParseIKSolverType(SolverOverride);
+        }
+        if (isFootChain && settings != nullptr)
+        {
+            effChain.softExtensionStart = settings->softExtensionStart;
+        }
+
+        const bool alignGround = isFootChain && effTarget.hasGroundNormal;
+        const float maxTiltRad = settings != nullptr ? glm::radians(std::max(settings->maxFootPitchDeg, settings->maxFootRollDeg)) : 0.61f;
+
+        if ((ChainName == "LeftArm" || ChainName == "RightArm") && ctx.clavicleFollowWeight > 1e-4f)
+        {
+            ApplyClavicleFollow(*model,
+                                rig,
+                                ChainName == "RightArm",
+                                effTarget,
+                                ctx.instanceWorldInv,
+                                ctx.clavicleFollowWeight,
+                                22.0f,
+                                C.OutPose);
+        }
+
+        IKSolverTelemetry tel = SolveChainIK(*model, rig, effChain, effTarget, ctx.instanceWorldInv, C.OutPose, alignGround, maxTiltRad);
+        ctx.telemetry.push_back(std::move(tel));
+    }
+
+    void LookAtNode::Evaluate_AnyThread(PoseContext& C)
+    {
+        Source.Evaluate(C);
+        if (C.Instance == nullptr || Alpha <= 1e-4f)
+        {
+            return;
+        }
+        const Model* model = C.Instance->GetModel();
+        if (model == nullptr || !model->HasIKRig())
+        {
+            return;
+        }
+        IKTargetContext& ctx = C.Instance->IKTargets();
+        if (ctx.capturePreIKPose && ctx.preIKPoseSnapshot.empty() && C.OutPose.bones != nullptr)
+        {
+            ctx.preIKPoseSnapshot.assign(C.OutPose.bones, C.OutPose.bones + C.OutPose.count);
+        }
+        const IKRuntimeSettings* settings = ctx.settings;
+        if (settings != nullptr && (!settings->enabled || !settings->enableLookAt))
+        {
+            return;
+        }
+
+        const IKRigAsset& rig = model->GetIKRig();
+        const std::string chainKey = ChainName.empty() ? "LookAt" : ChainName;
+        const IKChainDesc* chain = rig.FindChain(chainKey);
+        if (chain == nullptr || !chain->enabled)
+        {
+            return;
+        }
+
+        const std::string targetKey = !TargetName.empty() ? TargetName : chain->targetName;
+        const IKTarget* target = ctx.FindTarget(targetKey);
+        if (target == nullptr || !target->active)
+        {
+            return;
+        }
+
+        float effAlpha = std::clamp(Alpha, 0.0f, 1.0f);
+        IKChainDesc effChain = *chain;
+        if (settings != nullptr)
+        {
+            effAlpha *= std::clamp(settings->lookAtWeight, 0.0f, 1.0f);
+            effChain.clampAngleDeg = settings->maxHeadAngleDeg;
+            effChain.deadZoneDeg = settings->deadZoneDeg;
+            effChain.fadeOutAngleDeg = settings->fadeOutAngleDeg;
+        }
+        if (effAlpha <= 1e-4f)
+        {
+            return;
+        }
+
+        IKTarget effTarget = *target;
+        effTarget.weight *= effAlpha;
+
+        IKSolverTelemetry tel = SolveAimIK(*model, rig, effChain, effTarget, ctx.instanceWorldInv, C.OutPose);
+        ctx.telemetry.push_back(std::move(tel));
+    }
+
+    void FullBodyIKNode::Evaluate_AnyThread(PoseContext& C)
+    {
+        Source.Evaluate(C);
+        if (C.Instance == nullptr || Alpha <= 1e-4f)
+        {
+            return;
+        }
+        const Model* model = C.Instance->GetModel();
+        if (model == nullptr || !model->HasIKRig())
+        {
+            return;
+        }
+        IKTargetContext& ctx = C.Instance->IKTargets();
+        if (ctx.capturePreIKPose && ctx.preIKPoseSnapshot.empty() && C.OutPose.bones != nullptr)
+        {
+            ctx.preIKPoseSnapshot.assign(C.OutPose.bones, C.OutPose.bones + C.OutPose.count);
+        }
+        if (ctx.settings != nullptr && !ctx.settings->enabled)
+        {
+            return;
+        }
+        const IKRigAsset& rig = model->GetIKRig();
+        // Multi-effector Full-Body solve when ChainName is empty or "FullBody" (Iter 3).
+        // Explicit FullBodyIKNode instances evaluate independently without setting ctx.fullBodySolvedThisFrame
+        // so multi-branch AnimGraphs with blended FullBodyIKNodes do not suppress sibling branches.
+        if (ChainName.empty() || ChainName == "FullBody")
+        {
+            const IKSolverType solverOv = SolverOverride.empty() ? IKSolverType::Count : ParseIKSolverType(SolverOverride);
+            IKSolverTelemetry tel = SolveFullBodyIK(*model, rig, ctx, C.OutPose, solverOv, Alpha);
+            if (tel.active)
+            {
+                ctx.telemetry.push_back(std::move(tel));
+            }
+            return;
+        }
+        const IKChainDesc* chain = rig.FindChain(ChainName);
+        if (chain == nullptr || !chain->enabled)
+        {
+            return;
+        }
+        const IKTarget* target = ctx.FindTarget(chain->targetName);
+        if (target == nullptr || !target->active)
+        {
+            return;
+        }
+        IKChainDesc effChain = *chain;
+        if (!SolverOverride.empty())
+        {
+            effChain.solver = ParseIKSolverType(SolverOverride);
+        }
+        IKTarget effTarget = *target;
+        effTarget.weight *= std::clamp(Alpha, 0.0f, 1.0f);
+        IKSolverTelemetry tel = SolveChainIK(*model, rig, effChain, effTarget, ctx.instanceWorldInv, C.OutPose);
+        ctx.telemetry.push_back(std::move(tel));
+    }
+
+    void TwistSolverNode::Evaluate_AnyThread(PoseContext& C)
+    {
+        Source.Evaluate(C);
+        if (C.Instance == nullptr || Alpha <= 1e-4f)
+        {
+            return;
+        }
+        const Model* model = C.Instance->GetModel();
+        if (model == nullptr || !model->HasIKRig())
+        {
+            return;
+        }
+        IKTargetContext& ctx = C.Instance->IKTargets();
+        if (ctx.capturePreIKPose && ctx.preIKPoseSnapshot.empty() && C.OutPose.bones != nullptr)
+        {
+            ctx.preIKPoseSnapshot.assign(C.OutPose.bones, C.OutPose.bones + C.OutPose.count);
+        }
+        if (ctx.settings != nullptr && !ctx.settings->enabled)
+        {
+            return;
+        }
+        // Fallback for custom AnimGraphs without limb IKChainNodes: run Full-Body IK before procedural Twist.
+        if (ctx.enableFullBodySolver && !ctx.fullBodySolvedThisFrame)
+        {
+            IKSolverTelemetry fbTel = SolveFullBodyIK(*model, model->GetIKRig(), ctx, C.OutPose, ctx.fullBodySolver, 1.0f);
+            ctx.fullBodySolvedThisFrame = true;
+            if (ctx.forcePelvisDrop && std::fabs(ctx.pelvisOffsetY) > 1e-5f)
+            {
+                ctx.pelvisOffsetApplied = true;
+                ctx.appliedPelvisDy = ctx.pelvisOffsetY;
+            }
+            if (fbTel.active)
+            {
+                ctx.telemetry.push_back(std::move(fbTel));
+            }
+        }
+        if (ctx.settings != nullptr && !ctx.settings->enableTwist)
+        {
+            return;
+        }
+        ApplyProceduralTwist(*model, model->GetIKRig(), C.OutPose, std::clamp(Alpha, 0.0f, 1.0f));
     }
 } // namespace RAnimation

@@ -260,9 +260,19 @@ namespace RAnimation
             d.bWrapX = n.bWrapX;
             d.SamplePositions2 = n.SamplePositions2;
             d.bLooping = n.bLooping;
+            d.AdditiveSpace = n.AdditiveSpace.empty() ? "Local" : n.AdditiveSpace;
+            d.ChainName = n.ChainName;
+            d.TargetName = n.TargetName;
+            d.SolverName = n.SolverName;
+            const bool isIkNode = (n.Type == "IKChain" || n.Type == "LookAt" || n.Type == "FullBodyIK" || n.Type == "TwistSolver");
             if (n.Type == "ClipPlayer")
             {
                 d.PlayRate = n.Param; // the editor's Rate slider IS the runtime PlayRate
+                d.Param = 0.0f;
+            }
+            else if (isIkNode)
+            {
+                d.IKAlpha = n.Param;
                 d.Param = 0.0f;
             }
             else
@@ -335,7 +345,12 @@ namespace RAnimation
             n.bWrapX = d.bWrapX;
             n.SamplePositions2 = d.SamplePositions2;
             n.bLooping = d.bLooping;
-            n.Param = d.Type == "ClipPlayer" ? d.PlayRate : d.Param;
+            n.AdditiveSpace = d.AdditiveSpace.empty() ? "Local" : d.AdditiveSpace;
+            n.ChainName = d.ChainName;
+            n.TargetName = d.TargetName;
+            n.SolverName = d.SolverName;
+            const bool isIkNode = (d.Type == "IKChain" || d.Type == "LookAt" || d.Type == "FullBodyIK" || d.Type == "TwistSolver");
+            n.Param = d.Type == "ClipPlayer" ? d.PlayRate : (isIkNode ? d.IKAlpha : d.Param);
             if (i < layout.NodePos.size())
             {
                 n.PosX = layout.NodePos[i].x;

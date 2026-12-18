@@ -12,6 +12,7 @@
 #include <imgui.h>
 
 #include <Renderer/Passes/HybridEvalComputePass.h>
+#include <Renderer/Passes/GpuIKComputePass.h>
 #include <Renderer/Passes/BoneMatrixComputePass.h>
 #include <Renderer/Passes/GizmoDrawPass.h>
 #include <Renderer/Passes/ImguiPass.h>
@@ -744,7 +745,8 @@ bool Renderer::registerPasses()
     mRenderData.rdPassRegistry.Add<StaticMeshDrawPass>();
     mRenderData.rdPassRegistry.Add<SkinnedMeshDrawPass>();
     mRenderData.rdPassRegistry.Add<GizmoDrawPass>();
-    mRenderData.rdPassRegistry.Add<HybridEvalComputePass>(); // pose evaluation (all tiers), feeds BoneMatrixComputePass
+    mRenderData.rdPassRegistry.Add<HybridEvalComputePass>(); // pose evaluation (all tiers), feeds GpuIK & BoneMatrix
+    mRenderData.rdPassRegistry.Add<GpuIKComputePass>();      // B-tier post-blend GPU IK (TwoBone/Aim/Twist)
     mRenderData.rdPassRegistry.Add<BoneMatrixComputePass>();
     mOutlinePass = mRenderData.rdPassRegistry.Add<OutlinePass>();
     mRenderData.rdPassRegistry.Add<ImguiPass>();

@@ -78,6 +78,11 @@ namespace RAnimation
         return nullptr;
     }
 
+    const Agent* CharacterSystem::FindByInstance(const ModelInstance* instance) const
+    {
+        return const_cast<CharacterSystem*>(this)->FindByInstance(instance);
+    }
+
     void CharacterSystem::InitBlackboard(Agent& agent)
     {
         const IDecisionMaker* own = agent.OwnBrain();
@@ -500,12 +505,16 @@ namespace RAnimation
         }
         agent.intent.commands.clear();
 
-        controller.SetInput(steer.input);
+        const bool externalRoot = isExternalRootControlled && agent.instance && isExternalRootControlled(*agent.instance);
+        controller.SetExternalRootControl(externalRoot);
+        controller.SetInput(externalRoot ? CharacterInput{} : steer.input);
         for (const IntentCommand& c : steer.commands)
         {
             switch (c.type)
             {
-                case CommandType::Jump: controller.Jump(); break;
+                case CommandType::Jump:
+                    if (!externalRoot) controller.Jump();
+                    break;
                 case CommandType::Action: controller.RequestAction(c.montage, c.id); break;
                 case CommandType::CancelAction: controller.CancelAction(c.cancelTarget); break;
                 case CommandType::Die: controller.Die(); break;

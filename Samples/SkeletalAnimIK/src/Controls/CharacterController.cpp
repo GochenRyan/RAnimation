@@ -1142,6 +1142,24 @@ namespace RAnimation
         }
     }
 
+    void CharacterController::SyncMotionFromInstance(bool clearAirborne)
+    {
+        if (!mInstance)
+        {
+            return;
+        }
+        const InstanceSettings s = mInstance->GetInstanceSettings();
+        mMotion.position = s.mWorldPosition;
+        mMotion.yawDeg = s.mWorldRotation.y;
+        if (clearAirborne)
+        {
+            mMotion.verticalVelocity = 0.0f;
+            mMotion.airborne = false;
+            mMotion.grounded = true;
+            mMotion.speed = 0.0f;
+        }
+    }
+
     // Gameplay movement, owned here: the state machine only tells us how fast it wants to go.
     void CharacterController::Move(float deltaTime, const TerrainQuery* terrain)
     {
@@ -1152,6 +1170,19 @@ namespace RAnimation
         InstanceSettings s = mInstance->GetInstanceSettings();
         mMotion.position = s.mWorldPosition;
         mMotion.yawDeg = s.mWorldRotation.y;
+
+        // When an external system (e.g. Root Motion / Motion Warping interaction) owns the root,
+        // keep MotionState synced to the instance transform and skip WASD, gravity & terrain snap.
+        if (mExternalRootControl)
+        {
+            mMotion.speed = 0.0f;
+            mMotion.verticalVelocity = 0.0f;
+            mMotion.airborne = false;
+            mMotion.grounded = true;
+            mMotion.movementLocked = true;
+            return;
+        }
+
         mMotion.movementLocked = mAnim.movementLock;
 
         const bool canMove = !mAnim.dead && !mMotion.movementLocked;

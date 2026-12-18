@@ -84,6 +84,8 @@ namespace RAnimation
         BlackboardStore* globalBlackboard = nullptr;
         // Optional top-down terrain query (set per frame by Application when terrain MeshShapes are active).
         TerrainQuery terrainQuery;
+        // Optional hook returning true when an external system (e.g. IKInteractionSystem RM/Warp) owns the instance root.
+        std::function<bool(const ModelInstance&)> isExternalRootControlled;
 
         // Creates the controller (needs a character profile for the model) and installs brain.
         Agent* AddAgent(const std::shared_ptr<ModelInstance>& instance, std::unique_ptr<IDecisionMaker> brain, std::string& outError);
@@ -100,6 +102,7 @@ namespace RAnimation
         Agent* Find(EntityId id);
         const Agent* Find(EntityId id) const;
         Agent* FindByInstance(const ModelInstance* instance);
+        const Agent* FindByInstance(const ModelInstance* instance) const;
         const std::vector<std::unique_ptr<Agent>>& Agents() const { return mAgents; }
 
         // D3: the current player agent gets its own brain back (Reset), the target's brain is halted and

@@ -283,6 +283,72 @@ namespace
         return a;
     }
 
+    void WriteProp(const UsdPrim& p, const PropConfig& prop)
+    {
+        const auto set = [&p](const char* field, const VtValue& v) { p.SetCustomDataByKey(TfToken(std::string("ranim:prop:") + field), v); };
+        set("kind", VtValue(prop.kind));
+        set("stationType", VtValue(prop.stationType));
+        set("gripOffsetLocalR", VtValue(GfVec3f(prop.gripOffsetLocalR.x, prop.gripOffsetLocalR.y, prop.gripOffsetLocalR.z)));
+        set("gripOffsetLocalL", VtValue(GfVec3f(prop.gripOffsetLocalL.x, prop.gripOffsetLocalL.y, prop.gripOffsetLocalL.z)));
+        set("parentLocalOffset", VtValue(GfVec3f(prop.parentLocalOffset.x, prop.parentLocalOffset.y, prop.parentLocalOffset.z)));
+        set("parentEntity", VtValue(static_cast<uint64_t>(prop.parentEntity)));
+        set("twoHanded", VtValue(prop.twoHanded));
+        set("attachable", VtValue(prop.attachable));
+    }
+
+    std::optional<PropConfig> ReadProp(const UsdPrim& p)
+    {
+        const VtValue v = p.GetCustomDataByKey(TfToken("ranim:prop"));
+        if (!v.IsHolding<VtDictionary>())
+        {
+            return std::nullopt;
+        }
+        const VtDictionary& d = v.Get<VtDictionary>();
+        PropConfig prop;
+        const auto readVec3 = [&d](const char* key, glm::vec3& out)
+        {
+            const auto it = d.find(key);
+            if (it == d.end()) return;
+            if (it->second.IsHolding<GfVec3f>())
+            {
+                const GfVec3f g = it->second.Get<GfVec3f>();
+                out = glm::vec3(g[0], g[1], g[2]);
+            }
+            else if (it->second.IsHolding<GfVec3d>())
+            {
+                const GfVec3d g = it->second.Get<GfVec3d>();
+                out = glm::vec3(static_cast<float>(g[0]), static_cast<float>(g[1]), static_cast<float>(g[2]));
+            }
+        };
+        const auto readBool = [&d](const char* key, bool& out)
+        {
+            const auto it = d.find(key);
+            double x = 0.0;
+            if (it != d.end() && NumberFrom(it->second, x))
+            {
+                out = (x != 0.0);
+            }
+        };
+        if (const auto it = d.find("kind"); it != d.end() && it->second.IsHolding<std::string>())
+        {
+            prop.kind = it->second.Get<std::string>();
+        }
+        if (const auto it = d.find("stationType"); it != d.end() && it->second.IsHolding<std::string>())
+        {
+            prop.stationType = it->second.Get<std::string>();
+        }
+        readVec3("gripOffsetLocalR", prop.gripOffsetLocalR);
+        readVec3("gripOffsetLocalL", prop.gripOffsetLocalL);
+        readVec3("parentLocalOffset", prop.parentLocalOffset);
+        if (const auto it = d.find("parentEntity"); it != d.end())
+        {
+            prop.parentEntity = ReadEntityId(it->second);
+        }
+        readBool("twoHanded", prop.twoHanded);
+        readBool("attachable", prop.attachable);
+        return prop;
+    }
+
     // ---- static layer attributes (authored by the DCC, see Tools/Maya/BehaviorScene) ----
 
     bool StartsWith(const std::string& s, const char* prefix)
@@ -419,9 +485,9 @@ namespace RAnimation
             const std::string reference = referencePathFor(model->GetModelFileNamePath(), outPath);
             prim.GetReferences().AddReference(reference);
 
-            // per-instance transform (rotation is stored in degrees, matching AddRotateXYZOp)
-            const glm::vec3 t = instance->GetTranslation();
-            const glm::vec3 r = instance->GetRotation();
+            // per-instance transform (always export authored rest pose, never transient runtime prop pose)
+            const glm::vec3 t = instance->GetAuthoredTranslation();
+            const glm::vec3 r = instance->GetAuthoredRotation();
             const float s = instance->GetScale();
             xform.AddTranslateOp().Set(GfVec3d(t.x, t.y, t.z));
             xform.AddRotateXYZOp().Set(GfVec3f(r.x, r.y, r.z));
@@ -432,6 +498,10 @@ namespace RAnimation
             if (const std::optional<AgentConfig>& agent = instance->GetAgentConfig())
             {
                 WriteAgent(prim, *agent);
+            }
+            if (const std::optional<PropConfig>& prop = instance->GetPropConfig())
+            {
+                WriteProp(prim, *prop);
             }
 
             // editor state that is not part of the xform itself
@@ -552,6 +622,7 @@ namespace RAnimation
             imported.assetPath = rootLayer->ComputeAbsolutePath(refs.front().GetAssetPath());
             imported.entityId = ReadEntityId(prim.GetCustomDataByKey(TfToken("ranim:entityId")));
             imported.agent = ReadAgent(prim);
+            imported.prop = ReadProp(prim);
 
             // transform from the xformOps
             UsdGeomXformable xformable(prim);
@@ -757,6 +828,18 @@ namespace RAnimation
             else if (!marker.empty())
             {
                 warn(fmt::format("'{}': unknown ranim:marker \"{}\"", path, marker));
+            }
+            else if (const std::string ikStation = ReadStringAttr(prim, "ranim:ikStation"); !ikStation.empty())
+            {
+                StaticIKStation st;
+                st.name = name;
+                st.path = path;
+                st.stationType = ikStation;
+                st.position = glm::vec3(world[3]);
+                const glm::vec3 fwd = glm::mat3(world) * glm::vec3(0.0f, 0.0f, -1.0f);
+                const glm::vec3 flat(fwd.x, 0.0f, fwd.z);
+                st.forward = glm::length(flat) > 1e-6f ? glm::normalize(flat) : glm::vec3(0.0f, 0.0f, -1.0f);
+                out.ikStations.push_back(std::move(st));
             }
         }
 

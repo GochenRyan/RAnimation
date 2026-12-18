@@ -32,13 +32,17 @@ namespace RAnimation
         return asset;
     }
 
-    std::shared_ptr<AnimGraphAsset> AnimGraphAsset::MakeSingleClip(int clipIndex, float playRate, bool looping)
+    std::shared_ptr<AnimGraphAsset> AnimGraphAsset::MakeSingleClip(int clipIndex, float playRate, bool looping, bool withIk)
     {
         auto asset = std::make_shared<AnimGraphAsset>();
-        asset->EditorDesc = MakeSingleClipGraphDesc(clipIndex, playRate, looping);
-        asset->Layout.NodePos = {glm::vec2(80.0f, 120.0f), glm::vec2(420.0f, 120.0f)};
-        asset->Name = "(single clip)";
-        asset->Doc = "implicit graph: ClipPlayer -> Root";
+        asset->EditorDesc = MakeSingleClipGraphDesc(clipIndex, playRate, looping, withIk);
+        asset->Layout.NodePos.clear();
+        for (size_t i = 0; i < asset->EditorDesc.Nodes.size(); ++i)
+        {
+            asset->Layout.NodePos.emplace_back(80.0f + static_cast<float>(i) * 260.0f, 120.0f);
+        }
+        asset->Name = withIk ? "(single clip + IK)" : "(single clip)";
+        asset->Doc = withIk ? "implicit graph: ClipPlayer -> IK -> Root" : "implicit graph: ClipPlayer -> Root";
         asset->bImplicit = true;
         asset->Finalize();
         return asset;

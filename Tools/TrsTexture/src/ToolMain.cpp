@@ -30,6 +30,7 @@
 #include <Model/UsdModelLoader.h>
 #include <TrsTexture/TrsTexture.h>
 #include <TrsTexture/TrsTextureFile.h>
+#include <TrsTexture/TwistBakeHelper.h>
 
 using namespace RAnimation;
 
@@ -103,12 +104,17 @@ namespace
         std::vector<Transform> bindPose;
         std::vector<std::shared_ptr<AnimClip>> clips;
         std::vector<ChannelToNodeTable> tables;
+        std::vector<BakedTwistDriver> twistDrivers;
         std::vector<Transform> scratch;
 
         void Sample(uint32_t clipIndex, float timeSec, Transform* out)
         {
             const AnimClip& clip = *clips[clipIndex];
             SampleClipPose(bindPose, clip, tables[clipIndex], ClipSecondsToFrames(clip, timeSec), out);
+            if (!twistDrivers.empty())
+            {
+                ApplyBakedTwistDrivers(bindPose, twistDrivers, out, bindPose.size());
+            }
         }
     };
 
@@ -217,7 +223,9 @@ namespace
             return 1;
         }
         const TrsSourceView view = BuildTrsSourceView(loaded);
-        const uint64_t expected = ComputeTrsSourceFingerprint(view, header.Version, header.Layout, header.SampleRate);
+        const uint64_t expected = FoldTwistDriversIntoFingerprint(
+                ComputeTrsSourceFingerprint(view, header.Version, header.Layout, header.SampleRate),
+                sampler.twistDrivers);
         BoneTrsTexture tex;
         r = LoadTrsTex(outPath, tex, expected);
         if (!r.bOk)
@@ -316,6 +324,12 @@ int main(int argc, char** argv)
     {
         sampler.tables.emplace_back(BuildChannelToNodeTable(*clip, nodeIndexByName));
     }
+    const std::string ikJsonPath = IkConfigPathForAsset(opt.assetPath);
+    sampler.twistDrivers = LoadTwistDriversFromIkJson(ikJsonPath, nodeIndexByName);
+    if (!sampler.twistDrivers.empty())
+    {
+        fmt::print("Loaded {} twist driver(s) from '{}'\n", sampler.twistDrivers.size(), ikJsonPath);
+    }
 
     if (opt.check)
     {
@@ -323,7 +337,9 @@ int main(int argc, char** argv)
     }
 
     const TrsSourceView view = BuildTrsSourceView(loaded);
-    const uint64_t fingerprint = ComputeTrsSourceFingerprint(view, kTrsTexVersion, 0, opt.rate);
+    const uint64_t fingerprint = FoldTwistDriversIntoFingerprint(
+            ComputeTrsSourceFingerprint(view, kTrsTexVersion, 0, opt.rate),
+            sampler.twistDrivers);
 
     if (!opt.force && std::filesystem::exists(outPath))
     {

@@ -170,7 +170,20 @@ bool Model::LoadModel(RRenderData& renderData, std::string modelFilename, unsign
     for (size_t c = 0; c < mAnimClips.size(); ++c)
     {
         mChannelToNode.emplace_back(BuildChannelToNodeTable(*mAnimClips[c], mNodeIndexByName));
-        mAnimClips[c]->SetClipLoop(loaded.animClips.at(c).loop);
+        const UsdAnimClipData& srcClip = loaded.animClips.at(c);
+        mAnimClips[c]->SetClipLoop(srcClip.loop);
+        mAnimClips[c]->SetHasRootMotion(srcClip.hasRootMotion);
+        mAnimClips[c]->SetOverlayMask(srcClip.overlayMask);
+        if (!srcClip.markers.empty())
+        {
+            std::vector<AnimClipMarker> markers;
+            markers.reserve(srcClip.markers.size());
+            for (const UsdAnimClipMarkerData& m : srcClip.markers)
+            {
+                markers.push_back({m.frame, m.timeSec, m.name});
+            }
+            mAnimClips[c]->SetMarkers(std::move(markers));
+        }
     }
 
     loadTrsTextureCpu(loaded, modelFilename);
@@ -224,6 +237,28 @@ bool Model::LoadModel(RRenderData& renderData, std::string modelFilename, unsign
 
     mModelFilenamePath = modelFilename;
     mModelFilename = std::filesystem::path(modelFilename).filename().generic_string();
+
+    {
+        const std::string ikPath = IKRigAsset::DefaultPathForModel(modelFilename);
+        if (!ikPath.empty() && std::filesystem::exists(ikPath))
+        {
+            std::string ikErr;
+            if (mIKRig.LoadFromFile(ikPath, ikErr))
+            {
+                mIKRig.Resolve(*this);
+                fmt::print("{}: - loaded IK rig '{}' ({} chains, {} limits, {} twist drivers)\n",
+                           __FUNCTION__,
+                           ikPath,
+                           mIKRig.Chains().size(),
+                           mIKRig.JointLimits().size(),
+                           mIKRig.TwistDrivers().size());
+            }
+            else
+            {
+                fmt::print(stderr, fg(fmt::color::yellow), "{}: warning: failed to load IK rig '{}': {}\n", __FUNCTION__, ikPath, ikErr);
+            }
+        }
+    }
 
     fmt::print("{}: - model has a total of {} texture{}\n",
                __FUNCTION__,
@@ -548,6 +583,35 @@ const std::unordered_map<std::string, glm::mat4>& Model::GetInverseBindMatrices(
 const std::shared_ptr<Node> Model::GetRootNode()
 {
     return mRootNode;
+}
+
+bool Model::ReloadIKRig(std::string& outError)
+{
+    const std::string ikPath = mIKRig.Path().empty() ? IKRigAsset::DefaultPathForModel(mModelFilenamePath) : mIKRig.Path();
+    if (ikPath.empty())
+    {
+        outError = "No IK rig path available for this model.";
+        return false;
+    }
+    IKRigAsset reloaded;
+    if (!reloaded.LoadFromFile(ikPath, outError))
+    {
+        return false;
+    }
+    reloaded.Resolve(*this);
+    mIKRig = std::move(reloaded);
+    return true;
+}
+
+bool Model::SaveIKRig(std::string& outError) const
+{
+    const std::string ikPath = mIKRig.Path().empty() ? IKRigAsset::DefaultPathForModel(mModelFilenamePath) : mIKRig.Path();
+    if (ikPath.empty())
+    {
+        outError = "No IK rig path available for this model.";
+        return false;
+    }
+    return mIKRig.SaveToFile(ikPath, outError);
 }
 
 void Model::Cleanup(RRenderData& renderData)

@@ -168,6 +168,10 @@ namespace RAnimation
         ModelInstance* Target() const { return mInstance.get(); }
 
         void SetInput(const CharacterInput& input);
+        void SetExternalRootControl(bool enabled) { mExternalRootControl = enabled; }
+        bool IsExternalRootControlled() const { return mExternalRootControl; }
+        // Sync gameplay MotionState from ModelInstance (e.g. after TeleportToStation) and optionally clear airborne state.
+        void SyncMotionFromInstance(bool clearAirborne = true);
         void Jump();                                     // vertical impulse when grounded (the machine follows)
         // Collision depenetration (CollisionSystem::Resolve, after Update): shifts the gameplay position and the
         // instance together so the push is visible this frame and persists into next frame's Move.
@@ -248,6 +252,7 @@ namespace RAnimation
         float mEasedAlpha = 0.0f;
         std::string mAppliedLocoSelect;
         float mLastDeltaTime = 0.0f;
+        bool mExternalRootControl = false;
         std::deque<std::string> mLog;
         std::deque<std::string> mNotifies;
     };

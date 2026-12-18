@@ -10,6 +10,7 @@
 #include <AnimGraph/HybridWork.h>
 #include <AnimGraph/MontagePlayback.h>
 #include <AnimGraph/Pose.h>
+#include <IK/IKTypes.h>
 #include <MemStack/MemStack.h>
 
 namespace RAnimation
@@ -86,11 +87,15 @@ namespace RAnimation
         const HybridWorkCpu& Work() const { return mWork; }
         HybridWorkCpu& Work() { return mWork; }
 
+        IKTargetContext& IKTargets() { return mIKTargets; }
+        const IKTargetContext& IKTargets() const { return mIKTargets; }
+
         Pose AllocPose();
 
         // Per-frame statistics (reset in Tick)
         int NumUpdateVisits = 0;
         int NumEvaluateVisits = 0;
+        uint64_t UpdateFrame = 0;
         float LastTickMs = 0.0f;
 
     private:
@@ -99,6 +104,7 @@ namespace RAnimation
         ExecPlan mPlan;
         std::unique_ptr<IPoseEvaluator> mEvaluator;
         HybridWorkCpu mWork;
+        IKTargetContext mIKTargets;
         MemStack mStack;
         const Model* mModel = nullptr;
         EvalMode mMode = EvalMode::Cpu;
