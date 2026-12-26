@@ -1050,7 +1050,7 @@ namespace RAnimation
 
         for (const UsdPrim& prim : stage->Traverse())
         {
-            if (!prim.IsA<UsdGeomMesh>() || !isDisplayMesh(prim))
+            if (!prim.IsA<UsdGeomMesh>() || !isDisplayMesh(prim) || prim.HasAttribute(TfToken("ranim:collider")))
             {
                 continue;
             }

@@ -649,22 +649,117 @@ namespace RAnimation
             m.Update(0.016f);
             Check(std::fabs(anim.moveSpeed - 3.0f) < 1e-5f, "run input: Stand asks for the jog speed (no state change)");
 
-            // Jump is a motion fact: the controller sets airborne, the machine follows.
+            // Jump is a motion fact: the controller sets airborne, the machine follows and preserves takeoff speed.
             motion.airborne = true;
             motion.grounded = false;
             m.Update(0.016f);
-            Check(m.IsActive(def->FindState("JumpStart")) && anim.locoSelect == "jump_start" && anim.locoRestart,
-                  "airborne -> Airborne.Start, selector 'jump_start' with restart");
+            Check(m.IsActive(def->FindState("JumpStart")) && anim.locoSelect == "jump_start" && anim.locoRestart &&
+                          anim.moveSpeed > 2.5f,
+                  "airborne -> Airborne.Start, selector 'jump_start' with restart & preserved takeoff speed");
             m.Update(0.016f);
             Check(m.IsActive(def->FindState("JumpStart")), "stays in Start while in the air");
             motion.airborne = false;
             motion.grounded = true;
             m.Update(0.016f);
-            Check(m.IsActive(def->FindState("JumpLand")) && anim.locoSelect == "jump_land", "grounded before the start clip ends -> Land");
-            feedback.locoDone = true; // the graph reports the land clip ended
+            Check(m.IsActive(def->FindState("JumpLand")) && anim.locoSelect == "jump_land" && anim.moveSpeed > 2.5f &&
+                          anim.landAdditiveTrigger,
+                  "grounded before the start clip ends -> Land (keeps running & triggers LandAdditive while WASD held)");
+            anim.landAdditiveTrigger = false;
+            // Decision 6A: while moving, JumpLand early-exits to Stand after >= 0.06s even before locoDone
+            for (int k = 0; k < 5; ++k)
+            {
+                m.Update(0.016f);
+            }
+            Check(m.IsActive(def->FindState("Stand")) && anim.locoSelect == "stand",
+                  "6A: moving JumpLand early-exits to Stand after ~0.06s without waiting 1.27s locoDone");
+
+            // Stationary landing still waits for full Jump_Land clip completion (locoDone)
+            input.moveY = 0.0f;
+            motion.airborne = true;
+            motion.grounded = false;
+            m.Update(0.016f);
+            motion.airborne = false;
+            motion.grounded = true;
+            m.Update(0.016f);
+            for (int k = 0; k < 5; ++k)
+            {
+                m.Update(0.016f);
+            }
+            Check(m.IsActive(def->FindState("JumpLand")) && !anim.landAdditiveTrigger,
+                  "6A: stationary JumpLand waits for locoDone without LandAdditive trigger");
+            feedback.locoDone = true;
             m.Update(0.016f);
             m.Update(0.016f);
             Check(m.IsActive(def->FindState("Stand")) && anim.locoSelect == "stand", "Land completes (locoDone) -> Stand");
+            feedback.locoDone = false;
+
+            // Descending past apex (vy < -0.5 after >= 0.25 s) transitions JumpStart -> JumpLoop automatically.
+            motion.airborne = true;
+            motion.grounded = false;
+            motion.verticalVelocity = 3.0f;
+            m.Update(0.016f);
+            Check(m.IsActive(def->FindState("JumpStart")), "ascending jump enters JumpStart");
+            motion.verticalVelocity = -1.2f;
+            for (int k = 0; k < 18; ++k)
+            {
+                m.Update(0.016f);
+            }
+            Check(m.IsActive(def->FindState("JumpLoop")) && anim.locoSelect == "jump_loop",
+                  "descending past apex transitions JumpStart -> JumpLoop before 1.33s clip end");
+            motion.verticalVelocity = 0.0f;
+            motion.airborne = false;
+            motion.grounded = true;
+            m.Update(0.016f);
+            feedback.locoDone = true;
+            m.Update(0.016f);
+            m.Update(0.016f);
+            feedback.locoDone = false;
+            input.moveY = 1.0f;
+
+            // H2 + L2: re-jumping during JumpLand immediately enters JumpStart, and sprint-jump JumpLand preserves sprint speed
+            input.sprint = true;
+            motion.airborne = true;
+            motion.grounded = false;
+            m.Update(0.016f);
+            Check(m.IsActive(def->FindState("JumpStart")), "airborne from Stand -> JumpStart");
+            motion.airborne = false;
+            motion.grounded = true;
+            m.Update(0.016f);
+            Check(m.IsActive(def->FindState("JumpLand")) && anim.moveSpeed > 4.0f,
+                  "L2: sprint-jump JumpLand preserves sprint speed while Alt+W held");
+            // Bunny-hop while still in JumpLand (before locoDone) must re-enter JumpStart immediately!
+            motion.airborne = true;
+            motion.grounded = false;
+            m.Update(0.016f);
+            Check(m.IsActive(def->FindState("JumpStart")),
+                  "H2: jumping during JumpLand re-enters JumpStart immediately");
+            motion.airborne = false;
+            motion.grounded = true;
+            m.Update(0.016f);
+            feedback.locoDone = true;
+            m.Update(0.016f);
+            m.Update(0.016f);
+            feedback.locoDone = false;
+
+            // SprintEnter must accelerate immediately instead of zeroing moveSpeed on Stand::OnExit,
+            // and SprintLoop must flag allowBraking so releasing WASD glides smoothly into SprintExit (H1).
+            input.sprint = true;
+            m.Update(0.016f);
+            Check(m.IsActive(def->FindState("SprintEnter")) && anim.moveSpeed > 4.0f && anim.allowBraking,
+                  "SprintEnter preserves/accelerates speed without stalling at 0");
+            feedback.locoDone = true;
+            m.Update(0.016f);
+            m.Update(0.016f);
+            feedback.locoDone = false;
+            Check(m.IsActive(def->FindState("SprintLoop")) && anim.allowBraking,
+                  "H1: SprintLoop sets allowBraking so WASD release glides smoothly on transition frame");
+            input.sprint = false;
+            m.Update(0.016f);
+            Check(m.IsActive(def->FindState("SprintExit")) && anim.moveSpeed > 2.5f && anim.allowBraking,
+                  "SprintExit steps smoothly back to jog speed while WASD held");
+            feedback.locoDone = true;
+            m.Update(0.016f);
+            m.Update(0.016f);
             feedback.locoDone = false;
 
             // Action region: montage requests by name, slot from the profile, priorities decide.

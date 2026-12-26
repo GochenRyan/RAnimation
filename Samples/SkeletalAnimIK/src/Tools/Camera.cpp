@@ -1,5 +1,6 @@
 #include <Tools/Camera.h>
 
+#include <algorithm>
 #include <cmath>
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -30,6 +31,11 @@ namespace RAnimation
 
         // Exponential (framerate-independent) smoothing toward `target`. rate>0; larger = faster catch-up.
         glm::vec3 ExpDamp(const glm::vec3& current, const glm::vec3& target, float rate, float dt)
+        {
+            return glm::mix(target, current, std::exp(-rate * dt));
+        }
+
+        float ExpDampFloat(float current, float target, float rate, float dt)
         {
             return glm::mix(target, current, std::exp(-rate * dt));
         }
@@ -160,32 +166,130 @@ namespace RAnimation
         common.viewMatrix = glm::inverse(eyeXform);
     }
 
-    void ThirdPersonCamera::Update(float deltaTime, const CameraInput& input, const CameraTarget& target, float aspect)
+    glm::vec3 ThirdPersonCamera::HorizontalForward() const
+    {
+        const float az = glm::radians(yawDeg);
+        return glm::normalize(glm::vec3(std::cos(az), 0.0f, std::sin(az)));
+    }
+
+    void ThirdPersonCamera::AlignBehindCharacter(float characterYawDeg)
+    {
+        // Character canonical forward is (-sin(charYaw), 0, -cos(charYaw)); camera horizontal forward
+        // (camera -> target) is (cos(camYaw), 0, sin(camYaw)). Match them so camera sits behind character's back.
+        const float charYawRad = glm::radians(characterYawDeg);
+        const float camYawRad = std::atan2(-std::cos(charYawRad), -std::sin(charYawRad));
+        yawDeg = WrapDegrees(glm::degrees(camYawRad));
+        pitchDeg = -15.0f;
+        smoothInit = false;
+    }
+
+    void ThirdPersonCamera::ApplyInput(float deltaTime, const CameraInput& input)
+    {
+        const float dt = std::max(0.0f, deltaTime);
+        if (input.lookActive)
+        {
+            yawDeg = WrapDegrees(yawDeg + input.mouseDelta.x * mouseSensitivity);
+            pitchDeg -= input.mouseDelta.y * mouseSensitivity;
+        }
+        // Always clamp pitchDeg (even when !lookActive) so malformed USD data can never hit ±90 deg lookAtRH singularity.
+        pitchDeg = glm::clamp(pitchDeg, -85.0f, 75.0f);
+
+        if (std::abs(input.scroll) > 1e-5f)
+        {
+            const float factor = std::exp(-input.scroll * 0.14f * std::max(0.1f, scrollSpeed));
+            distance = glm::clamp(distance * factor, 0.8f, 30.0f);
+        }
+        else
+        {
+            distance = glm::clamp(distance, 0.8f, 30.0f);
+        }
+
+        if (smoothInit)
+        {
+            smoothedDistance = ExpDampFloat(smoothedDistance, distance, zoomDamping, dt);
+        }
+        else
+        {
+            smoothedDistance = distance;
+        }
+    }
+
+    void ThirdPersonCamera::UpdateTargetAndView(float deltaTime,
+                                                const CameraTarget& target,
+                                                float aspect,
+                                                const CameraOcclusionFn& occlusion)
     {
         common.projMatrix = common.MakeProjection(aspect);
+
+        const float dt = std::max(0.0f, deltaTime);
+        pitchDeg = glm::clamp(pitchDeg, -85.0f, 75.0f);
+        distance = glm::clamp(distance, 0.8f, 30.0f);
 
         const glm::vec3 tgtPos = target.hasTarget ? target.targetWorldPos : smoothedTarget;
         if (!smoothInit)
         {
             smoothedTarget = tgtPos;
+            smoothedDistance = distance;
+            currentArmDistance = smoothedDistance;
             smoothInit = true;
         }
         else
         {
-            smoothedTarget = ExpDamp(smoothedTarget, tgtPos, damping, deltaTime);
+            smoothedTarget = ExpDamp(smoothedTarget, tgtPos, damping, dt);
         }
-
-        if (input.lookActive)
-        {
-            yawDeg = WrapDegrees(yawDeg + input.mouseDelta.x * mouseSensitivity);
-            pitchDeg = glm::clamp(pitchDeg - input.mouseDelta.y * mouseSensitivity, -89.0f, 89.0f);
-        }
-        distance = glm::clamp(distance - input.scroll * scrollSpeed, 0.5f, 50.0f);
 
         // ForwardFromAngles is the view direction (camera -> target); place the camera behind it.
         const glm::vec3 forward = ForwardFromAngles(yawDeg, pitchDeg);
-        const glm::vec3 position = smoothedTarget - forward * distance;
+        const float targetArm = smoothedDistance;
+        if (springArmCollision && occlusion && targetArm > 0.15f)
+        {
+            const glm::vec3 desiredPos = smoothedTarget - forward * targetArm;
+            float hitFrac = 1.0f;
+            if (occlusion(smoothedTarget, desiredPos, hitFrac))
+            {
+                const float clampedFrac = glm::clamp(hitFrac, 0.0f, 1.0f);
+                const float rawHitDist = clampedFrac * targetArm;
+                // Stay strictly in front of the hit face even when a wall is closer than 0.55 m.
+                const float safeMax = std::max(0.15f, rawHitDist * 0.9f);
+                const float minArm = std::min(0.35f, safeMax);
+                const float hitDist = std::clamp(rawHitDist - springArmMargin, minArm, std::min(targetArm, safeMax));
+                if (hitDist < currentArmDistance)
+                {
+                    currentArmDistance = hitDist;
+                }
+                else
+                {
+                    currentArmDistance = ExpDampFloat(currentArmDistance, hitDist, zoomDamping, dt);
+                }
+            }
+            else if (currentArmDistance < targetArm)
+            {
+                // Smooth recovery back to desired boom length after leaving an obstruction.
+                currentArmDistance = ExpDampFloat(currentArmDistance, targetArm, zoomDamping, dt);
+            }
+            else
+            {
+                // Unobstructed scroll-in: track smoothedDistance directly (no double-damping lag).
+                currentArmDistance = targetArm;
+            }
+        }
+        else
+        {
+            currentArmDistance = targetArm;
+        }
+
+        const glm::vec3 position = smoothedTarget - forward * currentArmDistance;
         common.viewMatrix = glm::lookAtRH(position, smoothedTarget, kWorldUp);
+    }
+
+    void ThirdPersonCamera::Update(float deltaTime,
+                                   const CameraInput& input,
+                                   const CameraTarget& target,
+                                   float aspect,
+                                   const CameraOcclusionFn& occlusion)
+    {
+        ApplyInput(deltaTime, input);
+        UpdateTargetAndView(deltaTime, target, aspect, occlusion);
     }
 
     void StationaryCamera::Update(float deltaTime, const CameraTarget& target, float aspect)
@@ -232,7 +336,11 @@ namespace RAnimation
         return const_cast<CameraRig*>(this)->ActiveCommon();
     }
 
-    void CameraRig::Update(float deltaTime, const CameraInput& input, const CameraTarget& target, float aspect)
+    void CameraRig::Update(float deltaTime,
+                           const CameraInput& input,
+                           const CameraTarget& target,
+                           float aspect,
+                           const CameraOcclusionFn& occlusion)
     {
         switch (ActiveType())
         {
@@ -243,7 +351,7 @@ namespace RAnimation
                 firstPerson.Update(deltaTime, input, target, aspect);
                 break;
             case CameraType::ThirdPerson:
-                thirdPerson.Update(deltaTime, input, target, aspect);
+                thirdPerson.Update(deltaTime, input, target, aspect, occlusion);
                 break;
             case CameraType::Stationary:
                 stationary.Update(deltaTime, target, aspect);

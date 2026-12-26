@@ -28,6 +28,8 @@ namespace RAnimation
 
     private:
         nri::Pipeline* mPipeline = nullptr;
+        nri::Pipeline* mWireframePipeline = nullptr;
+        nri::Pipeline* mWireframeOverlayPipeline = nullptr;
         std::vector<nri::DescriptorRangeDesc> mTextureRanges;
         std::vector<nri::DescriptorRangeDesc> mBufferRanges;
         std::vector<nri::DescriptorSet*> mDescriptorSets;

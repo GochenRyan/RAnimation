@@ -505,7 +505,12 @@ namespace RAnimation
         }
         agent.intent.commands.clear();
 
-        const bool externalRoot = isExternalRootControlled && agent.instance && isExternalRootControlled(*agent.instance);
+        bool externalRoot =
+                interactionBridge != nullptr && agent.instance && interactionBridge->IsControllingRoot(*agent.instance);
+        float carryMaxSpeedMps = 1.45f;
+        const bool twoHandCarry = !externalRoot && interactionBridge != nullptr && agent.instance &&
+                                  interactionBridge->IsTwoHandedCarrying(*agent.instance, carryMaxSpeedMps);
+        controller.SetCarryLocomotionMode(twoHandCarry, carryMaxSpeedMps, true);
         controller.SetExternalRootControl(externalRoot);
         controller.SetInput(externalRoot ? CharacterInput{} : steer.input);
         for (const IntentCommand& c : steer.commands)
@@ -513,7 +518,21 @@ namespace RAnimation
             switch (c.type)
             {
                 case CommandType::Jump:
-                    if (!externalRoot) controller.Jump();
+                    if (!externalRoot)
+                    {
+                        if (!twoHandCarry && !controller.Motion().airborne &&
+                            interactionBridge != nullptr && agent.instance &&
+                            interactionBridge->TryTriggerContextualVault(*agent.instance))
+                        {
+                            externalRoot = true;
+                            controller.SetExternalRootControl(true);
+                            controller.SetInput(CharacterInput{});
+                        }
+                        else
+                        {
+                            controller.Jump();
+                        }
+                    }
                     break;
                 case CommandType::Action: controller.RequestAction(c.montage, c.id); break;
                 case CommandType::CancelAction: controller.CancelAction(c.cancelTarget); break;
@@ -521,6 +540,11 @@ namespace RAnimation
                 case CommandType::ToggleWeapon: controller.ToggleWeapon(); break;
                 case CommandType::Interact: HandleInteraction(agent); break;
             }
+        }
+        if (controller.ConsumeCarryDropOnJumpRequest() && interactionBridge != nullptr && agent.instance)
+        {
+            interactionBridge->RequestCarryDrop(*agent.instance);
+            controller.SetCarryLocomotionMode(false);
         }
         TerrainQuery effectiveTerrain = terrainQuery;
         effectiveTerrain.previewOnly = paused;

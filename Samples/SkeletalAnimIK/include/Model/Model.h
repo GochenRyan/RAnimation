@@ -38,6 +38,8 @@ namespace RAnimation
 
         void Draw(RRenderData& renderData);
         void DrawInstanced(RRenderData& renderData, uint32_t instanceCount);
+        // Binds vertex & index buffers only (no material descriptor set), used by custom passes like GhostDrawPass.
+        void DrawGeometryOnly(RRenderData& renderData, uint32_t instanceCount = 1, uint32_t baseInstance = 0) const;
         unsigned int GetTriangleCount() const;
         // CPU copy of the uploaded meshes (model space; static models have their prim transforms baked in).
         const std::vector<RMesh>& GetMeshes() const { return mModelMeshes; }
@@ -78,6 +80,51 @@ namespace RAnimation
             }
             mNodeParentIndex = parents;
             mBindPose = bindPose;
+        }
+        void AddSyntheticClipForTest(const std::string& clipName,
+                                     float durationSec = 1.0f,
+                                     const std::vector<Transform>* constantPose = nullptr)
+        {
+            auto clip = std::make_shared<AnimClip>();
+            clip->SetClipName(clipName);
+            clip->SetClipTicksPerSecond(24.0f);
+            const float durTicks = std::max(0.01f, durationSec) * 24.0f;
+            clip->SetClipDuration(durTicks);
+            std::vector<int32_t> chMap;
+            if (constantPose != nullptr)
+            {
+                const size_t cnt = std::min(constantPose->size(), mNodeList.size());
+                for (size_t i = 0; i < cnt; ++i)
+                {
+                    if (!mNodeList[i]) continue;
+                    auto ch = std::make_shared<AnimChannel>();
+                    const Transform& tr = (*constantPose)[i];
+                    ch->SetChannelData(mNodeList[i]->GetNodeName(),
+                                       {0.0f, durTicks},
+                                       {tr.T, tr.T},
+                                       {0.0f, durTicks},
+                                       {tr.R, tr.R},
+                                       {0.0f, durTicks},
+                                       {tr.S, tr.S});
+                    clip->AddChannel(std::move(ch));
+                    chMap.push_back(static_cast<int32_t>(i));
+                }
+            }
+            mAnimClips.push_back(std::move(clip));
+            mChannelToNode.push_back(std::move(chMap));
+        }
+        void SetLocalBoundsForTest(const glm::vec3& aabbMin, const glm::vec3& aabbMax)
+        {
+            mLocalBounds.aabbMin = aabbMin;
+            mLocalBounds.aabbMax = aabbMax;
+            mLocalBounds.sphereCenter = 0.5f * (aabbMin + aabbMax);
+            mLocalBounds.sphereRadius = 0.5f * glm::length(aabbMax - aabbMin);
+            mLocalBounds.valid = true;
+        }
+        void SetModelFileNamePathForTest(std::string path)
+        {
+            mModelFilenamePath = std::move(path);
+            mModelFilename = mModelFilenamePath;
         }
         const ChannelToNodeTable& GetChannelToNodeTable(size_t clipIndex) const { return mChannelToNode.at(clipIndex); }
         // Global matrices (instanceLocal * node0 * ... * node) for a pose, in node order. Replaces reading

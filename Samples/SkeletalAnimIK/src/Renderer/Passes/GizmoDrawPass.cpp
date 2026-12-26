@@ -89,7 +89,9 @@ namespace RAnimation
         colorAttachmentDescs[0].colorWriteMask = nri::ColorWriteBits::RGBA;
         colorAttachmentDescs[0].blendEnabled = false;
         colorAttachmentDescs[1].format = nri::Format::R32_UINT;
-        colorAttachmentDescs[1].colorWriteMask = nri::ColorWriteBits::R;
+        // Disable pick-ID writes for debug/gizmo/X-Ray lines so they never overwrite a selected character's
+        // pickID with 0 (which would cause OutlinePass to paint orange over them and break viewport picking).
+        colorAttachmentDescs[1].colorWriteMask = nri::ColorWriteBits::NONE;
         colorAttachmentDescs[1].blendEnabled = false;
 
         // Depth-tested but not depth-writing, so the gizmo is occluded by geometry in front of it.
@@ -131,6 +133,12 @@ namespace RAnimation
         graphicsPipelineDesc.shaderNum = helper::GetCountOf(shaderStages);
 
         NRI_ABORT_ON_FAILURE(context.NRI.CreateGraphicsPipeline(context.device, graphicsPipelineDesc, mPipeline));
+
+        // Second pipeline for X-Ray skeleton / joint-limit debug lines (always passes depth test).
+        outputMergerDesc.depth.compareOp = nri::CompareOp::ALWAYS;
+        outputMergerDesc.depth.write = false;
+        graphicsPipelineDesc.outputMerger = outputMergerDesc;
+        NRI_ABORT_ON_FAILURE(context.NRI.CreateGraphicsPipeline(context.device, graphicsPipelineDesc, mXRayPipeline));
         return true;
     }
 
@@ -166,6 +174,7 @@ namespace RAnimation
     {
         mVertices.clear();
         mVertexCount = 0;
+        mXRayVertexCount = 0;
 
         if (context.sceneFrame == nullptr || context.sceneFrame->modelInstData == nullptr)
         {
@@ -214,9 +223,10 @@ namespace RAnimation
         }
 
         // Scene debug lines (collision bounds / shapes, see ModelAndInstanceData::miDebugLines) share the
-        // pipeline and the vertex layout; whole lines only, clipped to the buffer.
+        // pipeline and the vertex layout; whole lines only, clipped to kMaxDepthTestedVertices so X-Ray lines
+        // always retain dedicated headroom.
         const DebugLineList& debugLines = modelInstData.miDebugLines;
-        const size_t room = kMaxVertices - mVertices.size();
+        const size_t room = (kMaxDepthTestedVertices > mVertices.size()) ? (kMaxDepthTestedVertices - mVertices.size()) : 0u;
         const size_t take = std::min(debugLines.vertices.size() & ~size_t(1), room & ~size_t(1));
         for (size_t i = 0; i < take; ++i)
         {
@@ -224,7 +234,18 @@ namespace RAnimation
         }
 
         mVertexCount = static_cast<uint32_t>(mVertices.size());
-        if (mVertexCount == 0)
+
+        // Append X-Ray debug lines right after depth-tested lines in the same vertex buffer.
+        const DebugLineList& xrayLines = modelInstData.miXRayDebugLines;
+        const size_t xrayRoom = (kMaxVertices > mVertices.size()) ? (kMaxVertices - mVertices.size()) : 0u;
+        const size_t xrayTake = std::min(xrayLines.vertices.size() & ~size_t(1), xrayRoom & ~size_t(1));
+        for (size_t i = 0; i < xrayTake; ++i)
+        {
+            mVertices.push_back({xrayLines.vertices[i].position, xrayLines.vertices[i].color});
+        }
+        mXRayVertexCount = static_cast<uint32_t>(xrayTake);
+
+        if (mVertexCount == 0 && mXRayVertexCount == 0)
         {
             return;
         }
@@ -240,7 +261,7 @@ namespace RAnimation
 
     void GizmoDrawPass::Record(CommandContext& context)
     {
-        if (mVertexCount == 0)
+        if (mVertexCount == 0 && mXRayVertexCount == 0)
         {
             return;
         }
@@ -254,15 +275,29 @@ namespace RAnimation
         vertexBufferDesc.stride = sizeof(GizmoVertex);
 
         context.NRI.CmdSetPipelineLayout(context.commandBuffer, nri::BindPoint::GRAPHICS, *mPipelineLayout);
-        context.NRI.CmdSetPipeline(context.commandBuffer, *mPipeline);
         context.NRI.CmdSetDescriptorSet(context.commandBuffer,
                                         {0, mDescriptorSets[context.frameIndex], nri::BindPoint::GRAPHICS});
         context.NRI.CmdSetVertexBuffers(context.commandBuffer, 0, &vertexBufferDesc, 1);
-        context.NRI.CmdDraw(context.commandBuffer, {mVertexCount, 1, 0, 0});
+
+        if (mVertexCount > 0)
+        {
+            context.NRI.CmdSetPipeline(context.commandBuffer, *mPipeline);
+            context.NRI.CmdDraw(context.commandBuffer, {mVertexCount, 1, 0, 0});
+        }
+        if (mXRayVertexCount > 0 && mXRayPipeline != nullptr)
+        {
+            context.NRI.CmdSetPipeline(context.commandBuffer, *mXRayPipeline);
+            context.NRI.CmdDraw(context.commandBuffer, {mXRayVertexCount, 1, mVertexCount, 0});
+        }
     }
 
     void GizmoDrawPass::Cleanup(RRenderData& renderData)
     {
+        if (mXRayPipeline != nullptr)
+        {
+            renderData.NRI.DestroyPipeline(mXRayPipeline);
+            mXRayPipeline = nullptr;
+        }
         if (mPipeline != nullptr)
         {
             renderData.NRI.DestroyPipeline(mPipeline);
@@ -277,5 +312,6 @@ namespace RAnimation
         mBufferRanges.clear();
         mVertices.clear();
         mVertexCount = 0;
+        mXRayVertexCount = 0;
     }
 } // namespace RAnimation

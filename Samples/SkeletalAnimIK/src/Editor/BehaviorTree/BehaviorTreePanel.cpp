@@ -178,6 +178,13 @@ namespace RAnimation
         mCharacters = characters;
         ed::Config config;
         config.SettingsFile = nullptr; // positions live in the .behaviortree.usda
+        static constexpr float kZoomLevels[] = {
+                0.06f, 0.08f, 0.10f, 0.15f, 0.20f, 0.25f, 0.33f, 0.50f,
+                0.75f, 1.0f, 1.25f, 1.50f, 2.0f, 2.5f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f};
+        for (float z : kZoomLevels)
+        {
+            config.CustomZoomLevels.push_back(z);
+        }
         mContext = ed::CreateEditor(&config);
         ed::SetCurrentEditor(mContext);
         // opaque canvas: windows behind the editor must not show through
@@ -188,6 +195,7 @@ namespace RAnimation
         if (!files.empty())
         {
             LoadTree(files.front());
+            mExplicitLoad = false; // default startup tree should yield to selected agent on first draw
         }
     }
 
@@ -239,6 +247,9 @@ namespace RAnimation
         mSelectedNode = ~0u;
         mStatus.clear();
         mNavigateFrames = 3;
+        mExplicitLoad = true;
+        mCheckOverlapAfterMeasure = true;
+        mLastNodeSizes.clear();
         Validate();
         return true;
     }
@@ -456,6 +467,7 @@ namespace RAnimation
         if (!mWasVisible)
         {
             mFocusWindow = 3; // just opened
+            mNavigateFrames = std::max(mNavigateFrames, 3);
         }
         if (mFocusWindow > 0)
         {
@@ -469,12 +481,13 @@ namespace RAnimation
         ImGui::SetNextWindowSizeConstraints(ImVec2(480.0f, 320.0f), ImVec2(std::max(480.0f, work.x), std::max(320.0f, work.y)));
         mScreen.clear();
         const bool open = ImGui::Begin("Behavior Tree Editor", &bVisible);
-        mWasVisible = bVisible;
         if (!open)
         {
+            mWasVisible = false;
             ImGui::End();
             return;
         }
+        mWasVisible = true;
         {
             // keep the whole window inside the application window (a position saved in imgui.ini may not fit)
             const ImVec2 p = ImGui::GetWindowPos();
@@ -492,24 +505,68 @@ namespace RAnimation
             Begin(); // snapshot for the widget that becomes active next
         }
 
-        // live agent: the selected instance's agent (View mode)
+        // Selected character's BehaviorTree (followed in BOTH Edit and View modes when selection or tree changes).
         const Agent* agent = nullptr;
         const BehaviorTreeBrain* live = nullptr;
         ModelAndInstanceData& scene = sceneEditor.ModelData();
-        if (mCharacters != nullptr && scene.miSelectedInstance >= 0 &&
+        std::shared_ptr<ModelInstance> selectedShared;
+        std::string agentTreePath;
+        const BehaviorTreeBrain* bt = nullptr;
+        if (scene.miSelectedInstance >= 0 &&
             scene.miSelectedInstance < static_cast<int>(scene.miModelInstances.size()))
         {
-            const auto& instance = scene.miModelInstances[static_cast<size_t>(scene.miSelectedInstance)];
-            agent = mCharacters->FindByInstance(instance.get());
-            const auto* bt = agent != nullptr ? dynamic_cast<const BehaviorTreeBrain*>(agent->OwnBrain()) : nullptr;
-            if (bt != nullptr && bFollowSelectedAgent && !editMode && !mDirty && bt->Tree()->path != mPath && !bt->Tree()->path.empty())
+            selectedShared = scene.miModelInstances[static_cast<size_t>(scene.miSelectedInstance)];
+            if (mCharacters != nullptr)
             {
-                LoadTree(bt->Tree()->path);
+                agent = mCharacters->FindByInstance(selectedShared.get());
+                bt = agent != nullptr ? dynamic_cast<const BehaviorTreeBrain*>(agent->OwnBrain()) : nullptr;
             }
-            if (bt != nullptr && !editMode && bt->Tree()->path == mPath && bt->Tree()->contentHash == mSavedHash)
+            if (bt != nullptr && bt->Tree() && !bt->Tree()->path.empty())
             {
-                live = bt;
+                agentTreePath = bt->Tree()->path;
             }
+            else if (const std::optional<AgentConfig>& cfg = selectedShared->GetAgentConfig(); cfg && !cfg->tree.empty())
+            {
+                agentTreePath = cfg->tree;
+            }
+        }
+
+        const std::shared_ptr<const ModelInstance> prevInst = mFollowedInstance.lock();
+        const bool sameInstance = (prevInst.get() == selectedShared.get()) && (prevInst != nullptr || selectedShared == nullptr);
+
+        if (mExplicitLoad)
+        {
+            // Respect explicit LoadTree() (toolbar selection, Inspector button, or --editor-smoke) on its first frame.
+            mFollowedInstance = selectedShared;
+            mFollowedTreePath = agentTreePath;
+            mExplicitLoad = false;
+        }
+        else if (bFollowSelectedAgent && !mDirty)
+        {
+            if (!agentTreePath.empty())
+            {
+                const bool selectionChanged = (!sameInstance) || (agentTreePath != mFollowedTreePath);
+                if (selectionChanged || (!editMode && agentTreePath != mPath))
+                {
+                    mFollowedInstance = selectedShared;
+                    mFollowedTreePath = agentTreePath;
+                    if (agentTreePath != mPath)
+                    {
+                        LoadTree(agentTreePath);
+                        mExplicitLoad = false;
+                    }
+                }
+            }
+            else if (!sameInstance)
+            {
+                mFollowedInstance = selectedShared;
+                mFollowedTreePath.clear();
+            }
+        }
+
+        if (bt != nullptr && !editMode && bt->Tree()->path == mPath && bt->Tree()->contentHash == mSavedHash)
+        {
+            live = bt;
         }
         mLiveEntity = live != nullptr ? agent->entity : kInvalidEntityId;
 
@@ -603,9 +660,10 @@ namespace RAnimation
         if (ImGui::Button("Auto layout"))
         {
             Begin();
-            AutoLayoutTree(mDesc);
+            AutoLayoutTree(mDesc, 320.0f, 170.0f, mLastNodeSizes.empty() ? nullptr : &mLastNodeSizes);
             Commit(sceneEditor, "Auto layout");
             mPositionsDirty = true;
+            FrameAll();
         }
         ImGui::SameLine();
         const auto& types = mBehavior->Types().All();
@@ -672,6 +730,11 @@ namespace RAnimation
             }
         }
         ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Auto Fit"))
+        {
+            mNavigateFrames = 1;
+        }
         ImGui::SameLine();
         ImGui::Checkbox("Follow selected agent", &bFollowSelectedAgent);
         ImGui::TextColored(mDirty ? kError : kDim, "%s%s  |  %s  |  %zu node(s), tick %.1f Hz%s", mPath.c_str(), mDirty ? " *" : "",
@@ -820,22 +883,53 @@ namespace RAnimation
         HandleCreation(sceneEditor, editMode);
         HandleDeletion(sceneEditor, editMode);
 
-        // read positions back
-        bool moved = false;
-        for (BtNodeDesc& n : mDesc.nodes)
+        // Measure actual rendered node sizes & auto-separate only if any loaded nodes overlap (never dirties file).
+        bool allMeasured = !mDesc.nodes.empty();
+        for (const BtNodeDesc& n : mDesc.nodes)
         {
-            const ImVec2 p = ed::GetNodePosition(NodeIdOf(n.id));
-            if (std::abs(p.x - n.editorPos.x) > 0.5f || std::abs(p.y - n.editorPos.y) > 0.5f)
+            const ImVec2 sz = ed::GetNodeSize(NodeIdOf(n.id));
+            if (sz.x > 16.0f && sz.y > 16.0f)
             {
-                n.editorPos = glm::vec2(p.x, p.y);
-                moved = true;
+                mLastNodeSizes[n.id] = glm::vec2(sz.x, sz.y);
+            }
+            else
+            {
+                allMeasured = false;
             }
         }
-        if (moved && editMode)
+
+        if (mCheckOverlapAfterMeasure && allMeasured)
         {
-            mDirty = true;
+            mCheckOverlapAfterMeasure = false;
+            if (HasOverlappingTreeNodes(mDesc, &mLastNodeSizes))
+            {
+                AutoLayoutTree(mDesc, 320.0f, 170.0f, &mLastNodeSizes);
+                for (const BtNodeDesc& n : mDesc.nodes)
+                {
+                    ed::SetNodePosition(NodeIdOf(n.id), ImVec2(n.editorPos.x, n.editorPos.y));
+                }
+                mNavigateFrames = std::max(mNavigateFrames, 2);
+            }
         }
-        SortChildrenByX(sceneEditor, editMode);
+        else
+        {
+            // read positions back
+            bool moved = false;
+            for (BtNodeDesc& n : mDesc.nodes)
+            {
+                const ImVec2 p = ed::GetNodePosition(NodeIdOf(n.id));
+                if (std::abs(p.x - n.editorPos.x) > 0.5f || std::abs(p.y - n.editorPos.y) > 0.5f)
+                {
+                    n.editorPos = glm::vec2(p.x, p.y);
+                    moved = true;
+                }
+            }
+            if (moved && editMode)
+            {
+                mDirty = true;
+            }
+            SortChildrenByX(sceneEditor, editMode);
+        }
 
         // selection
         ed::NodeId selected[1];

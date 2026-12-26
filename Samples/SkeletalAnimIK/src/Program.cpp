@@ -12,6 +12,7 @@
 #include <Behavior/BehaviorTestAssets.h>
 #include <IK/IKSelfTest.h>
 #include <Tools/CameraSelfTest.h>
+#include <Tools/GhostReplaySelfTest.h>
 
 using namespace RAnimation;
 
@@ -59,7 +60,11 @@ int main(int argc, char* argv[])
         if (arg == "--selftest")
         {
             return RunStateMachineSelfTests() + RunCollisionSelfTests() + RunLevelSelfTests() + RunBehaviorSelfTests() +
-                   RunCameraSelfTests() + RunIKSelfTests();
+                   RunCameraSelfTests() + RunIKSelfTests() + RunGhostReplaySelfTests();
+        }
+        else if (arg == "--replay-selftest")
+        {
+            return RunGhostReplaySelfTests();
         }
         else if (arg == "--ik-selftest")
         {
@@ -171,6 +176,38 @@ int main(int argc, char* argv[])
         else if (arg == "--level-roundtrip" && hasValue)
         {
             smoke.levelRoundTripPath = argv[++i];
+        }
+        else if (arg == "--replay" && hasValue)
+        {
+            smoke.replayPath = argv[++i];
+        }
+        else if (arg == "--replay-ab" && hasValue)
+        {
+            smoke.replayAbPath = argv[++i];
+        }
+        else if (arg == "--replay-ghost-style" && hasValue)
+        {
+            smoke.replayGhostStyle = argv[++i];
+        }
+        else if (arg == "--replay-ghost-count" && hasValue)
+        {
+            smoke.replayGhostCount = std::atoi(argv[++i]);
+        }
+        else if (arg == "--replay-capture-dir" && hasValue)
+        {
+            smoke.replayCaptureDir = argv[++i];
+        }
+        else if (arg == "--replay-video" && hasValue)
+        {
+            smoke.replayVideoPath = argv[++i];
+        }
+        else if (arg == "--replay-report" && hasValue)
+        {
+            smoke.replayReportPath = argv[++i];
+        }
+        else if (arg == "--replay-save-poses" && hasValue)
+        {
+            smoke.replaySavePosesPath = argv[++i];
         }
         else
         {

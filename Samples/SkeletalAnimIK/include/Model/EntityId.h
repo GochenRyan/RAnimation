@@ -32,10 +32,15 @@ namespace RAnimation
     // Bound at runtime by IKInteractionSystem to drive real StaticMeshDrawPass ModelInstances.
     struct PropConfig
     {
-        std::string kind;        // "Cup" | "DoorLeaf" | "DoorLever" | "CarryCase"
-        std::string stationType; // "HandIK_Cup" | "HandIK_DoorHandle" | "TwoHandIK_Case"
+        std::string kind;          // "Cup" | "Tumbler" | "TeaBowl" | "DoorLeaf" | "DoorLever" | "CarryCase" | "GazeTarget"
+        std::string stationType;   // "HandIK_Cup" | "HandIK_DoorHandle" | "TwoHandIK_Case" | "LookAt_GazeCenter"
+        std::string gripArchetype; // "" / "HandleGrip" | "CylinderWrap" | "TopPinch"
         glm::vec3 gripOffsetLocalR = glm::vec3(0.0f);
         glm::vec3 gripOffsetLocalL = glm::vec3(0.0f);
+        glm::vec3 handGripOffsetLocalR = glm::vec3(0.0f);     // wrist -> palm/finger grasp point in hand_r local space
+        glm::vec3 handGripOffsetLocalL = glm::vec3(0.0f);     // wrist -> palm/finger grasp point in hand_l local space
+        glm::vec3 gripRotationEulerLocalR = glm::vec3(0.0f);  // XYZ Euler deg: R_prop = R_handR * EulerXYZ(gripRotationEulerLocalR)
+        glm::vec3 gripRotationEulerLocalL = glm::vec3(0.0f);  // XYZ Euler deg: R_prop = R_handL * EulerXYZ(gripRotationEulerLocalL)
         glm::vec3 parentLocalOffset = glm::vec3(0.0f); // local offset from parent prop pivot (e.g. DoorLever on DoorLeaf)
         EntityId parentEntity = kInvalidEntityId;      // linked parent prop entityId (e.g. DoorLeaf)
         bool twoHanded = false;

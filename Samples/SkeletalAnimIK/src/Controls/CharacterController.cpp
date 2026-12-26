@@ -117,13 +117,45 @@ namespace RAnimation
             return run ? profile->jogSpeed : profile->walkSpeed;
         }
 
-        // Counts updates since OnEnter: the graph applies a request one frame later, so "done" and "idle"
-        // are only meaningful from the second update on.
+        // Unified desired ground speed for the player's current stance/speed modifiers (crouch / sprint / jog / walk).
+        float DesiredMoveSpeed(const CharacterProfile* profile, const CharacterInput* in)
+        {
+            if (profile == nullptr || in == nullptr)
+            {
+                return 0.0f;
+            }
+            const float mag = in->MoveMagnitude();
+            if (mag <= 0.05f)
+            {
+                return 0.0f;
+            }
+            if (in->crouch)
+            {
+                return mag * profile->crouchSpeed;
+            }
+            if (in->sprint)
+            {
+                return mag * profile->sprintSpeed;
+            }
+            return mag * (in->run ? profile->jogSpeed : profile->walkSpeed);
+        }
+
+        // Counts updates & elapsed seconds since OnEnter: the graph applies a request one frame later, so
+        // "done" and "idle" are only meaningful from the second update on.
         struct FrameCountData final : public IStateInstanceData
         {
             int frames = 0;
-            void Serialize(ParamBag& out) const override { out.Set("frames", frames); }
-            void Deserialize(const ParamBag& in) override { frames = in.Get<int>("frames", 0); }
+            float elapsedSec = 0.0f;
+            void Serialize(ParamBag& out) const override
+            {
+                out.Set("frames", frames);
+                out.Set("elapsedSec", elapsedSec);
+            }
+            void Deserialize(const ParamBag& in) override
+            {
+                frames = in.Get<int>("frames", 0);
+                elapsedSec = in.Get<float>("elapsedSec", 0.0f);
+            }
         };
 
         // Stand / Crouch / Sprint.Loop: selects a locomotion ring and moves at the row's speed.
@@ -138,6 +170,7 @@ namespace RAnimation
                 {
                     anim->locoSelect = GetParams().Get<std::string>("locoSelect", "stand");
                     anim->locoRestart = false;
+                    anim->allowBraking = (GetParams().Get<std::string>("row", "stand") == "sprint");
                 }
             }
 
@@ -150,15 +183,15 @@ namespace RAnimation
                     return;
                 }
                 const std::string row = GetParams().Get<std::string>("row", "stand");
+                anim->allowBraking = (row == "sprint");
                 anim->moveSpeed = in->MoveMagnitude() * SpeedForRow(ProfileOf(ctx), row, in->run);
             }
 
-            void OnExit(StateContext& ctx) override
+            void OnExit(StateContext&) override
             {
-                if (AnimParams* anim = AnimOf(ctx))
-                {
-                    anim->moveSpeed = 0.0f;
-                }
+                // Do not zero anim->moveSpeed here: states with keepMoving=true (JumpStart, JumpLoop,
+                // SprintEnter) need to inherit the takeoff / pre-sprint horizontal speed, while stopping
+                // states explicitly manage or zero moveSpeed in their own OnEnter / OnUpdate.
             }
         };
 
@@ -176,14 +209,50 @@ namespace RAnimation
                 if (auto* data = ctx.GetStateData<FrameCountData>())
                 {
                     data->frames = 0;
+                    data->elapsedSec = 0.0f;
                 }
                 if (AnimParams* anim = AnimOf(ctx))
                 {
                     anim->locoSelect = GetParams().Get<std::string>("locoSelect", "stand");
                     anim->locoRestart = GetParams().Get<bool>("restart", true);
-                    if (GetParams().Get<bool>("keepMoving", false))
+                    const bool keepMoving = GetParams().Get<bool>("keepMoving", false);
+                    const bool isSprintTrans = (anim->locoSelect == "sprint_enter" || anim->locoSelect == "sprint_exit");
+                    anim->allowBraking = isSprintTrans;
+
+                    if (keepMoving)
                     {
-                        // Airborne keeps the horizontal speed it took off with.
+                        // Airborne keeps the horizontal speed it took off with; SprintEnter accelerates immediately.
+                        if (anim->locoSelect == "sprint_enter")
+                        {
+                            if (const CharacterInput* in = InputOf(ctx))
+                            {
+                                anim->moveSpeed = in->MoveMagnitude() * SpeedForRow(ProfileOf(ctx), "sprint", true);
+                            }
+                        }
+                    }
+                    else if (anim->locoSelect == "jump_land")
+                    {
+                        const CharacterInput* in = InputOf(ctx);
+                        anim->moveSpeed = DesiredMoveSpeed(ProfileOf(ctx), in);
+                        if (in != nullptr && in->MoveMagnitude() > 0.05f)
+                        {
+                            // Decision 6A: trigger short Additive knee-bend cushion when landing on the move.
+                            anim->landAdditiveTrigger = true;
+                        }
+                    }
+                    else if (anim->locoSelect == "sprint_exit")
+                    {
+                        // Step down to walk/jog when moving, or initialize from current motion speed for braking glide.
+                        const CharacterInput* in = InputOf(ctx);
+                        const float mag = in != nullptr ? in->MoveMagnitude() : 0.0f;
+                        if (mag > 0.05f)
+                        {
+                            anim->moveSpeed = mag * SpeedForRow(ProfileOf(ctx), in->crouch ? "crouch" : "stand", in->run);
+                        }
+                        else if (const MotionState* m = MotionOf(ctx); m != nullptr && m->speed > anim->moveSpeed)
+                        {
+                            anim->moveSpeed = m->speed;
+                        }
                     }
                     else
                     {
@@ -192,15 +261,43 @@ namespace RAnimation
                     if (GetParams().Get<bool>("dead", false))
                     {
                         anim->dead = true;
+                        anim->allowBraking = false;
                     }
                 }
             }
 
-            void OnUpdate(StateContext& ctx, float) override
+            void OnUpdate(StateContext& ctx, float dt) override
             {
                 if (auto* data = ctx.GetStateData<FrameCountData>())
                 {
                     ++data->frames;
+                    data->elapsedSec += std::max(0.0f, dt);
+                }
+                AnimParams* anim = AnimOf(ctx);
+                const CharacterInput* in = InputOf(ctx);
+                if (anim == nullptr || in == nullptr)
+                {
+                    return;
+                }
+                if (anim->locoSelect == "sprint_enter")
+                {
+                    anim->moveSpeed = in->MoveMagnitude() * SpeedForRow(ProfileOf(ctx), "sprint", true);
+                }
+                else if (anim->locoSelect == "jump_land")
+                {
+                    anim->moveSpeed = DesiredMoveSpeed(ProfileOf(ctx), in);
+                }
+                else if (anim->locoSelect == "sprint_exit")
+                {
+                    const float mag = in->MoveMagnitude();
+                    if (mag > 0.05f)
+                    {
+                        anim->moveSpeed = mag * SpeedForRow(ProfileOf(ctx), in->crouch ? "crouch" : "stand", in->run);
+                    }
+                    else
+                    {
+                        anim->moveSpeed = std::max(0.0f, anim->moveSpeed - 14.0f * std::max(0.0f, dt));
+                    }
                 }
             }
 
@@ -208,7 +305,34 @@ namespace RAnimation
             {
                 const auto* data = ctx.GetStateData<FrameCountData>();
                 const GraphFeedback* fb = FeedbackOf(ctx);
-                return data != nullptr && fb != nullptr && data->frames >= 2 && fb->locoDone;
+                if (data == nullptr || fb == nullptr || data->frames < 2)
+                {
+                    return false;
+                }
+                if (fb->locoDone)
+                {
+                    return true;
+                }
+                // Decision 6A: Early move-interrupt out of JumpLand after initial impact (~0.06 s) so moving
+                // landings switch straight into running stride while LandAdditive plays the knee-bend cushion.
+                const AnimParams* anim = AnimOf(ctx);
+                const CharacterInput* in = InputOf(ctx);
+                if (anim != nullptr && anim->locoSelect == "jump_land" &&
+                    data->elapsedSec >= 0.06f && in != nullptr && in->MoveMagnitude() > 0.05f)
+                {
+                    return true;
+                }
+                // Transition JumpStart -> JumpLoop naturally once descending past apex (or stepping off a ledge),
+                // since Jump_Start (1.33 s) outlasts flat-ground hang time (0.815 s).
+                if (anim != nullptr && anim->locoSelect == "jump_start")
+                {
+                    const MotionState* motion = MotionOf(ctx);
+                    if (motion != nullptr && motion->verticalVelocity < -0.5f && data->elapsedSec >= 0.25f)
+                    {
+                        return true;
+                    }
+                }
+                return false;
             }
         };
 
@@ -376,7 +500,12 @@ namespace RAnimation
                                    const CharacterStateData* data = DataOf(ctx);
                                    const bool inAirborne = data != nullptr && data->airborneState != kInvalidStateId &&
                                                            ctx.Manager().IsActive(data->airborneState);
-                                   return m != nullptr && m->airborne && !inAirborne;
+                                   const bool inJumpLand = data != nullptr && data->jumpLandState != kInvalidStateId &&
+                                                           ctx.Manager().IsActive(data->jumpLandState);
+                                   // JumpLand is a grounded recovery child inside Airborne: allow jumping or stepping
+                                   // off a ledge during JumpLand to re-enter JumpStart immediately.
+                                   const bool inAirFlight = inAirborne && !inJumpLand;
+                                   return m != nullptr && m->airborne && !inAirFlight;
                                });
         registry.RegisterGuard("Grounded",
                                [](StateContext& ctx, const Event*)
@@ -625,6 +754,7 @@ namespace RAnimation
     void CharacterController::BindStateData(const StateMachineDefinition& definition, CharacterStateData& data)
     {
         data.airborneState = definition.FindState("Airborne");
+        data.jumpLandState = definition.FindState("JumpLand");
         data.deadState = definition.FindState("Dead");
     }
 
@@ -762,6 +892,11 @@ namespace RAnimation
         mEasedSpeed = 0.0f;
         mEasedDirectionDeg = 0.0f;
         mEasedAlpha = 0.0f;
+        mLandAdditiveTimer = 0.0f;
+        mPendingLandAdditive = false;
+        mWantMirroredIdle = false;
+        mIdleMirrorAlpha = 0.0f;
+        mHorizontalVelocity = glm::vec3(0.0f);
         mAppliedLocoSelect.clear();
         mLog.clear();
         mNotifies.clear();
@@ -821,9 +956,40 @@ namespace RAnimation
         mProfile = nullptr;
     }
 
+    void CharacterController::SetCarryLocomotionMode(bool active, float maxSpeedMps, bool blockWeapon)
+    {
+        mCarryLocomotionActive = active;
+        mCarryMaxSpeedMps = std::max(0.4f, maxSpeedMps);
+        mCarryBlockWeapon = blockWeapon;
+        if (!active)
+        {
+            mPendingCarryDropOnJump = false;
+        }
+        else if (blockWeapon && Armed() && mManager)
+        {
+            // Disarm pistol cleanly when picking up a two-handed box (Decision 3A).
+            mManager->DispatchEvent("ToggleWeapon");
+        }
+    }
+
+    bool CharacterController::ConsumeCarryDropOnJumpRequest()
+    {
+        const bool was = mPendingCarryDropOnJump;
+        mPendingCarryDropOnJump = false;
+        return was;
+    }
+
     void CharacterController::SetInput(const CharacterInput& input)
     {
         mInput = input;
+        if (mCarryLocomotionActive)
+        {
+            // Decision 3A: Two-handed heavy carry suppresses sprint, jog/run, and crouch.
+            mInput.sprint = false;
+            mInput.run = false;
+            mInput.crouch = false;
+            mInput.aim = false;
+        }
     }
 
     void CharacterController::Jump()
@@ -831,6 +997,11 @@ namespace RAnimation
         if (!mManager || !mProfile || mAnim.dead || !mMotion.grounded || mMotion.movementLocked)
         {
             return;
+        }
+        if (mCarryLocomotionActive)
+        {
+            // Decision 3A: Jumping while carrying a heavy two-handed box safely drops it in front of the character.
+            mPendingCarryDropOnJump = true;
         }
         mMotion.verticalVelocity = mProfile->jumpSpeed;
         mMotion.grounded = false;
@@ -964,6 +1135,7 @@ namespace RAnimation
         motion.Set("yawDeg", mMotion.yawDeg);
         motion.Set("position", mMotion.position);
         motion.Set("movementLocked", mMotion.movementLocked);
+        motion.Set("horizontalVelocity", mHorizontalVelocity);
 
         // AnimParams: the states write them in OnEnter, which a load does not replay. Slot requests are not
         // saved (that would replay a montage the graph no longer plays), so is the request bookkeeping.
@@ -971,6 +1143,7 @@ namespace RAnimation
         anim.Set("locoSelect", mAnim.locoSelect);
         anim.Set("locoRestart", mAnim.locoRestart);
         anim.Set("moveSpeed", mAnim.moveSpeed);
+        anim.Set("allowBraking", mAnim.allowBraking);
         anim.Set("upperBodyAlphaTarget", mAnim.upperBodyAlphaTarget);
         anim.Set("currentMontageUpper", mAnim.currentMontage[0]);
         anim.Set("currentMontageFull", mAnim.currentMontage[1]);
@@ -1071,6 +1244,11 @@ namespace RAnimation
                 }
             }
         }
+        mHorizontalVelocity = glm::vec3(0.0f);
+        mLandAdditiveTimer = 0.0f;
+        mPendingLandAdditive = false;
+        mWantMirroredIdle = false;
+        mIdleMirrorAlpha = 0.0f;
         if (const SaveNode* motion = in.FindChild("Motion"))
         {
             motion->Get("grounded", mMotion.grounded);
@@ -1080,6 +1258,7 @@ namespace RAnimation
             motion->Get("yawDeg", mMotion.yawDeg);
             motion->Get("position", mMotion.position);
             motion->Get("movementLocked", mMotion.movementLocked);
+            motion->Get("horizontalVelocity", mHorizontalVelocity);
             if (mInstance)
             {
                 InstanceSettings s = mInstance->GetInstanceSettings();
@@ -1094,6 +1273,7 @@ namespace RAnimation
             anim->Get("locoSelect", restored.locoSelect);
             anim->Get("locoRestart", restored.locoRestart);
             anim->Get("moveSpeed", restored.moveSpeed);
+            anim->Get("allowBraking", restored.allowBraking);
             anim->Get("upperBodyAlphaTarget", restored.upperBodyAlphaTarget);
             anim->Get("currentMontageUpper", restored.currentMontage[0]);
             anim->Get("currentMontageFull", restored.currentMontage[1]);
@@ -1117,6 +1297,10 @@ namespace RAnimation
 
     void CharacterController::ToggleWeapon()
     {
+        if (mCarryLocomotionActive && mCarryBlockWeapon && !Armed())
+        {
+            return;
+        }
         if (mManager)
         {
             mManager->DispatchEvent("ToggleWeapon");
@@ -1157,7 +1341,232 @@ namespace RAnimation
             mMotion.airborne = false;
             mMotion.grounded = true;
             mMotion.speed = 0.0f;
+            mHorizontalVelocity = glm::vec3(0.0f);
         }
+    }
+
+    void CharacterController::HoldPreviousGround(const TerrainQuery& terrain,
+                                                 const glm::vec3& prevPos,
+                                                 float stepUp,
+                                                 float stepDown,
+                                                 float minGroundNormalY,
+                                                 glm::vec3& candidatePos)
+    {
+        candidatePos = prevPos;
+        mHorizontalVelocity = glm::vec3(0.0f);
+        const glm::vec3 holdFrom(prevPos.x, prevPos.y + stepUp + 0.02f, prevPos.z);
+        const glm::vec3 holdTo(prevPos.x, prevPos.y - stepDown, prevPos.z);
+        const TerrainProbeResult holdHit = terrain.raycast(holdFrom, holdTo);
+        if (holdHit.hit && holdHit.normal.y >= minGroundNormalY && holdHit.point.y <= prevPos.y + stepUp + 0.01f)
+        {
+            candidatePos.y = holdHit.point.y;
+        }
+        mMotion.grounded = true;
+        mMotion.airborne = false;
+    }
+
+    void CharacterController::ResolveGroundedSteepSlope(float deltaTime,
+                                                        const TerrainQuery& terrain,
+                                                        const glm::vec3& prevPos,
+                                                        const TerrainProbeResult& hit,
+                                                        float stepUp,
+                                                        float stepDown,
+                                                        float minGroundNormalY,
+                                                        float maxAllowedY,
+                                                        glm::vec3& candidatePos)
+    {
+        // KCC grounded steep-slope handling (normal.y < cos(maxSlopeAngleDeg)):
+        // Distinguish non-ascending downhill descent, uphill lateral contour sliding,
+        // and unsupported downhill gravity slide (including when holding uphill input mid-cliff).
+        constexpr float kMinSlideableNormalY = 0.35f; // ~70 deg: steeper faces drop straight to airborne
+
+        const glm::vec3 moveXZ(candidatePos.x - prevPos.x, 0.0f, candidatePos.z - prevPos.z);
+        const float moveLenXZ = glm::length(moveXZ);
+        const glm::vec3 slopeN =
+                glm::length(hit.normal) > 1e-5f ? glm::normalize(hit.normal) : glm::vec3(0.0f, 1.0f, 0.0f);
+        const glm::vec3 slopeNXZ(slopeN.x, 0.0f, slopeN.z);
+        const float slopeNXZLen = glm::length(slopeNXZ);
+        const glm::vec3 downhillDir = slopeNXZLen > 1e-4f ? (slopeNXZ / slopeNXZLen) : glm::vec3(0.0f);
+
+        auto dropAirborneFromCliff = [&](const glm::vec3& xzPos, float floorGuardY)
+        {
+            candidatePos.x = xzPos.x;
+            candidatePos.z = xzPos.z;
+            mMotion.grounded = false;
+            mMotion.airborne = true;
+            mMotion.verticalVelocity -= mProfile->gravity * deltaTime;
+            candidatePos.y = std::max(floorGuardY, prevPos.y + mMotion.verticalVelocity * deltaTime);
+        };
+
+        auto slideDownhill = [&](const glm::vec3& surfNormal)
+        {
+            const glm::vec3 n =
+                    glm::length(surfNormal) > 1e-5f ? glm::normalize(surfNormal) : glm::vec3(0.0f, 1.0f, 0.0f);
+            const glm::vec3 nXZ(n.x, 0.0f, n.z);
+            const float nXZLen = glm::length(nXZ);
+            const glm::vec3 dir = nXZLen > 1e-4f ? (nXZ / nXZLen) : glm::vec3(0.0f);
+
+            // Near-vertical cliff face (> ~70 deg): detach cleanly into airborne fall instead of gluing to the wall.
+            if (n.y < kMinSlideableNormalY)
+            {
+                const glm::vec3 pushXZ = prevPos + dir * std::min(0.02f, 1.2f * std::max(0.0f, deltaTime));
+                dropAirborneFromCliff(pushXZ, prevPos.y - stepDown);
+                return;
+            }
+            if (nXZLen <= 1e-4f)
+            {
+                HoldPreviousGround(terrain, prevPos, stepUp, stepDown, minGroundNormalY, candidatePos);
+                return;
+            }
+
+            const float slideSpeed = std::clamp(2.5f * nXZLen, 0.5f, 3.0f);
+            const glm::vec3 slideXZ = dir * (slideSpeed * std::max(0.0f, deltaTime));
+            glm::vec3 slidePos = prevPos + slideXZ;
+            if (terrain.capsuleSweep && glm::length(slideXZ) > 1e-6f)
+            {
+                const float instScale = std::max(0.05f, mInstance->GetScale());
+                const TerrainCapsuleSweepResult swSlide = terrain.capsuleSweep(
+                        prevPos,
+                        slideXZ,
+                        terrain.capsuleRadius * instScale,
+                        terrain.capsuleHeight * instScale,
+                        stepUp,
+                        terrain.maxSlopeAngleDeg,
+                        /*grounded=*/true);
+                slidePos.x = swSlide.endFootPos.x;
+                slidePos.z = swSlide.endFootPos.z;
+            }
+            const glm::vec3 sFrom(slidePos.x, prevPos.y + stepUp + 0.02f, slidePos.z);
+            const glm::vec3 sTo(slidePos.x, prevPos.y - stepDown, slidePos.z);
+            const TerrainProbeResult sHit = terrain.raycast(sFrom, sTo);
+            if (sHit.hit && sHit.point.y <= prevPos.y + 1e-3f)
+            {
+                if (sHit.normal.y >= kMinSlideableNormalY)
+                {
+                    candidatePos = glm::vec3(slidePos.x, sHit.point.y, slidePos.z);
+                    mHorizontalVelocity = dir * slideSpeed;
+                    mMotion.grounded = true;
+                    mMotion.airborne = false;
+                }
+                else
+                {
+                    dropAirborneFromCliff(slidePos, sHit.point.y + 0.01f);
+                }
+            }
+            else if (!sHit.hit)
+            {
+                dropAirborneFromCliff(slidePos, -std::numeric_limits<float>::infinity());
+            }
+            else
+            {
+                HoldPreviousGround(terrain, prevPos, stepUp, stepDown, minGroundNormalY, candidatePos);
+            }
+        };
+
+        // Hold prevPos ONLY if prevPos itself rests on walkable ground; if already mid-cliff on an
+        // unsupported steep slope, slide downhill under gravity instead of Spider-Man hovering.
+        auto holdOrSlideIfUnsupported = [&]()
+        {
+            const glm::vec3 holdFrom(prevPos.x, prevPos.y + stepUp + 0.02f, prevPos.z);
+            const glm::vec3 holdTo(prevPos.x, prevPos.y - stepDown, prevPos.z);
+            const TerrainProbeResult holdHit = terrain.raycast(holdFrom, holdTo);
+            if (holdHit.hit && holdHit.normal.y >= minGroundNormalY && holdHit.point.y <= prevPos.y + stepUp + 0.01f)
+            {
+                candidatePos = glm::vec3(prevPos.x, holdHit.point.y, prevPos.z);
+                mHorizontalVelocity = glm::vec3(0.0f);
+                mMotion.grounded = true;
+                mMotion.airborne = false;
+            }
+            else if (holdHit.hit)
+            {
+                slideDownhill(holdHit.normal);
+            }
+            else
+            {
+                dropAirborneFromCliff(prevPos, -std::numeric_limits<float>::infinity());
+            }
+        };
+
+        // Strict non-ascending downhill check (any uphill dot < 0 routes to lateral contour slide).
+        const bool steppingDown = hit.point.y <= prevPos.y + 1e-3f;
+        const bool movingDownhill =
+                moveLenXZ > 1e-5f && (slopeNXZLen <= 1e-4f || glm::dot(moveXZ, downhillDir) >= 0.0f);
+
+        if (steppingDown && movingDownhill)
+        {
+            // Walking downhill / stepping off a steep rock/ridge facet: never snap back to prevPos.
+            // Keep grounded on slideable slopes (<= ~70 deg) so small rough-terrain bumps never trigger
+            // false JumpStart/Fall animations; detach into airborne off near-vertical cliffs (> ~70 deg).
+            if (slopeN.y >= kMinSlideableNormalY)
+            {
+                candidatePos.y = hit.point.y;
+                mMotion.grounded = true;
+                mMotion.airborne = false;
+            }
+            else
+            {
+                dropAirborneFromCliff(candidatePos, hit.point.y + 0.01f);
+            }
+            return;
+        }
+
+        if (moveLenXZ > 1e-5f && slopeNXZLen > 1e-4f)
+        {
+            // Pushing uphill or diagonally into a steep slope: strip any uphill component and slide laterally
+            // along the slope contour, strictly forbidding elevation gain on non-walkable facets.
+            const float intoSlope = glm::dot(moveXZ, downhillDir);
+            glm::vec3 slideXZ = moveXZ;
+            if (intoSlope < 0.0f)
+            {
+                slideXZ -= downhillDir * intoSlope;
+            }
+            if (glm::length(slideXZ) > 1e-5f)
+            {
+                glm::vec3 slidePos = prevPos + slideXZ;
+                if (terrain.capsuleSweep)
+                {
+                    const float instScale = std::max(0.05f, mInstance->GetScale());
+                    const TerrainCapsuleSweepResult swSlide = terrain.capsuleSweep(
+                            prevPos,
+                            slideXZ,
+                            terrain.capsuleRadius * instScale,
+                            terrain.capsuleHeight * instScale,
+                            stepUp,
+                            terrain.maxSlopeAngleDeg,
+                            /*grounded=*/true);
+                    slidePos.x = swSlide.endFootPos.x;
+                    slidePos.z = swSlide.endFootPos.z;
+                }
+                const glm::vec3 sFrom(slidePos.x, prevPos.y + stepUp + 0.02f, slidePos.z);
+                const glm::vec3 sTo(slidePos.x, prevPos.y - stepDown, slidePos.z);
+                const TerrainProbeResult sHit = terrain.raycast(sFrom, sTo);
+                if (sHit.hit && sHit.point.y <= maxAllowedY &&
+                    (sHit.normal.y >= minGroundNormalY ||
+                     (sHit.point.y <= prevPos.y + 1e-4f && sHit.normal.y >= kMinSlideableNormalY)))
+                {
+                    candidatePos = glm::vec3(slidePos.x, sHit.point.y, slidePos.z);
+                    const float vn = glm::dot(mHorizontalVelocity, downhillDir);
+                    if (vn < 0.0f)
+                    {
+                        mHorizontalVelocity -= downhillDir * vn;
+                    }
+                    mMotion.grounded = true;
+                    mMotion.airborne = false;
+                    return;
+                }
+            }
+            holdOrSlideIfUnsupported();
+            return;
+        }
+
+        if (moveLenXZ <= 1e-5f && steppingDown)
+        {
+            // Standing idle on an unsupported steep slope: slide downhill (or fall off near-vertical cliffs).
+            slideDownhill(slopeN);
+            return;
+        }
+
+        holdOrSlideIfUnsupported();
     }
 
     // Gameplay movement, owned here: the state machine only tells us how fast it wants to go.
@@ -1180,28 +1589,92 @@ namespace RAnimation
             mMotion.airborne = false;
             mMotion.grounded = true;
             mMotion.movementLocked = true;
+            mHorizontalVelocity = glm::vec3(0.0f);
             return;
         }
 
         mMotion.movementLocked = mAnim.movementLock;
 
         const bool canMove = !mAnim.dead && !mMotion.movementLocked;
-        if (canMove && mInput.turn != 0.0f)
+        if (canMove && mInput.hasTargetYaw)
+        {
+            const float errDeg = WrapDeltaDeg(mInput.targetYawDeg, mMotion.yawDeg);
+            const float maxStep = std::max(0.0f, mInput.targetYawRateDeg) * std::max(0.0f, deltaTime);
+            mMotion.yawDeg += std::clamp(errDeg, -maxStep, maxStep);
+            if (mMotion.yawDeg > 180.0f || mMotion.yawDeg <= -180.0f)
+            {
+                mMotion.yawDeg = WrapDeltaDeg(mMotion.yawDeg, 0.0f);
+            }
+        }
+        else if (canMove && mInput.turn != 0.0f)
         {
             mMotion.yawDeg -= mInput.turn * mProfile->turnDegPerSec * deltaTime;
         }
+
         float speed = 0.0f;
         glm::vec3 velocity(0.0f);
+        const float rawLen = std::hypot(mInput.moveX, mInput.moveY);
         const float magnitude = mInput.MoveMagnitude();
-        if (canMove && magnitude > 0.0f && mAnim.moveSpeed > 0.0f)
+        const float yaw = glm::radians(mMotion.yawDeg);
+        const glm::vec3 forward(-std::sin(yaw), 0.0f, -std::cos(yaw));
+        const glm::vec3 right(std::cos(yaw), 0.0f, -std::sin(yaw));
+
+        if (!canMove)
         {
-            speed = mAnim.moveSpeed;
-            const glm::vec3 local(mInput.moveX / magnitude, 0.0f, mInput.moveY / magnitude);
-            // Character local basis: forward -Z, right +X, up +Y.
-            const float yaw = glm::radians(mMotion.yawDeg);
-            const glm::vec3 forward(-std::sin(yaw), 0.0f, -std::cos(yaw));
-            const glm::vec3 right(std::cos(yaw), 0.0f, -std::sin(yaw));
+            mHorizontalVelocity = glm::vec3(0.0f);
+        }
+        else if (mMotion.airborne)
+        {
+            // Preserve horizontal takeoff momentum in the air, plus smooth Air Control steering when WASD is held.
+            if (rawLen > 1e-5f)
+            {
+                const glm::vec3 local(mInput.moveX / rawLen, 0.0f, mInput.moveY / rawLen);
+                const glm::vec3 desiredDir = forward * local.z + right * local.x;
+                const float curHorizSpeed = glm::length(mHorizontalVelocity);
+                const float airInputSpeed = magnitude * SpeedForRow(mProfile.get(), "stand", mInput.run);
+                const float targetAirSpeed = std::min(mProfile->sprintSpeed, std::max(curHorizSpeed, airInputSpeed));
+                const glm::vec3 targetVel = desiredDir * targetAirSpeed;
+                const glm::vec3 diff = targetVel - mHorizontalVelocity;
+                const float diffLen = glm::length(diff);
+                const float maxDelta = 8.0f * std::max(0.0f, deltaTime);
+                if (diffLen > maxDelta && diffLen > 1e-5f)
+                {
+                    mHorizontalVelocity += (diff / diffLen) * maxDelta;
+                }
+                else
+                {
+                    mHorizontalVelocity = targetVel;
+                }
+            }
+            velocity = mHorizontalVelocity;
+            speed = glm::length(velocity);
+        }
+        else if (rawLen > 1e-5f && mAnim.moveSpeed > 0.0f)
+        {
+            speed = mCarryLocomotionActive ? std::min(mAnim.moveSpeed, mCarryMaxSpeedMps) : mAnim.moveSpeed;
+            const glm::vec3 local(mInput.moveX / rawLen, 0.0f, mInput.moveY / rawLen);
             velocity = (forward * local.z + right * local.x) * speed;
+            mHorizontalVelocity = velocity;
+        }
+        else if (mAnim.allowBraking)
+        {
+            // Smooth braking glide when releasing WASD out of Sprint (SprintEnter / SprintLoop / SprintExit).
+            const float curLen = glm::length(mHorizontalVelocity);
+            const float decel = 14.0f * std::max(0.0f, deltaTime);
+            if (curLen > decel && curLen > 1e-4f)
+            {
+                mHorizontalVelocity *= (curLen - decel) / curLen;
+                velocity = mHorizontalVelocity;
+                speed = curLen - decel;
+            }
+            else
+            {
+                mHorizontalVelocity = glm::vec3(0.0f);
+            }
+        }
+        else
+        {
+            mHorizontalVelocity = glm::vec3(0.0f);
         }
         mMotion.speed = speed;
 
@@ -1220,39 +1693,74 @@ namespace RAnimation
             else
             {
                 const glm::vec3 prevPos = mMotion.position;
-                glm::vec3 candidatePos = prevPos + glm::vec3(velocity.x, 0.0f, velocity.z) * deltaTime;
+                const glm::vec3 desiredDeltaXZ(velocity.x * deltaTime, 0.0f, velocity.z * deltaTime);
+                glm::vec3 candidatePos = prevPos + desiredDeltaXZ;
+
+                // Continuous solid capsule sweep (5A + 4C-1) runs BEFORE ground snapping for BOTH grounded
+                // and airborne movement so characters slide along walls/boxes and never tunnel into hollow MeshShapes.
+                if (terrain->capsuleSweep && glm::length(desiredDeltaXZ) > 1e-6f)
+                {
+                    const float instScale = std::max(0.05f, mInstance->GetScale());
+                    const TerrainCapsuleSweepResult sw = terrain->capsuleSweep(
+                            prevPos,
+                            desiredDeltaXZ,
+                            terrain->capsuleRadius * instScale,
+                            terrain->capsuleHeight * instScale,
+                            stepUp,
+                            terrain->maxSlopeAngleDeg,
+                            !mMotion.airborne);
+                    candidatePos.x = sw.endFootPos.x;
+                    candidatePos.z = sw.endFootPos.z;
+                    if (!mMotion.airborne && sw.endFootPos.y > prevPos.y)
+                    {
+                        candidatePos.y = sw.endFootPos.y;
+                    }
+                    if (sw.hitWall && glm::length(sw.wallNormal) > 1e-4f)
+                    {
+                        const float vn = glm::dot(mHorizontalVelocity, sw.wallNormal);
+                        if (vn < 0.0f)
+                        {
+                            mHorizontalVelocity -= sw.wallNormal * vn;
+                        }
+                    }
+                }
 
                 if (!mMotion.airborne)
                 {
-                    // Standing on ground: do not apply gravity. Probe top-down from (pos + stepUp) to (pos - stepDown).
+                    // Standing on ground: do not apply gravity. Avoid double-stacking stepUp above a
+                    // capsule-verified ramp ascent, and allow smooth low-FPS steep slope climbing up to candidatePos.y.
                     mMotion.verticalVelocity = 0.0f;
-                    const glm::vec3 rayFrom(candidatePos.x, prevPos.y + stepUp + 0.02f, candidatePos.z);
+                    const float rayStartY = std::max(prevPos.y + stepUp + 0.02f, candidatePos.y + 0.10f);
+                    const glm::vec3 rayFrom(candidatePos.x, rayStartY, candidatePos.z);
                     const glm::vec3 rayTo(candidatePos.x, prevPos.y - stepDown, candidatePos.z);
                     const TerrainProbeResult hit = terrain->raycast(rayFrom, rayTo);
                     if (hit.hit)
                     {
-                        const float deltaY = hit.point.y - prevPos.y;
                         const bool walkableSlope = hit.normal.y >= minGroundNormalY;
-                        const bool climbableStep = deltaY <= stepUp + 0.01f;
+                        const float maxAllowedY = std::max(prevPos.y + stepUp + 0.05f, candidatePos.y + 0.08f);
+                        const bool climbableStep = hit.point.y <= maxAllowedY;
                         if (walkableSlope && climbableStep)
                         {
                             candidatePos.y = hit.point.y;
                             mMotion.grounded = true;
                             mMotion.airborne = false;
                         }
+                        else if (climbableStep && !walkableSlope)
+                        {
+                            ResolveGroundedSteepSlope(deltaTime,
+                                                      *terrain,
+                                                      prevPos,
+                                                      hit,
+                                                      stepUp,
+                                                      stepDown,
+                                                      minGroundNormalY,
+                                                      maxAllowedY,
+                                                      candidatePos);
+                        }
                         else
                         {
-                            // Steep slope or stair taller than maxStepHeight: block horizontal advance and hold ground.
-                            candidatePos = prevPos;
-                            const glm::vec3 holdFrom(prevPos.x, prevPos.y + stepUp + 0.02f, prevPos.z);
-                            const glm::vec3 holdTo(prevPos.x, prevPos.y - stepDown, prevPos.z);
-                            const TerrainProbeResult holdHit = terrain->raycast(holdFrom, holdTo);
-                            if (holdHit.hit && holdHit.normal.y >= minGroundNormalY && holdHit.point.y <= prevPos.y + stepUp + 0.01f)
-                            {
-                                candidatePos.y = holdHit.point.y;
-                            }
-                            mMotion.grounded = true;
-                            mMotion.airborne = false;
+                            // Unclimbable height jump (> maxAllowedY): block horizontal advance and hold ground.
+                            HoldPreviousGround(*terrain, prevPos, stepUp, stepDown, minGroundNormalY, candidatePos);
                         }
                     }
                     else
@@ -1274,12 +1782,42 @@ namespace RAnimation
                         const glm::vec3 rayFrom(candidatePos.x, prevPos.y + std::max(0.15f, stepUp * 0.5f), candidatePos.z);
                         const glm::vec3 rayTo(candidatePos.x, candidatePos.y - 0.05f, candidatePos.z);
                         const TerrainProbeResult hit = terrain->raycast(rayFrom, rayTo);
-                        if (hit.hit && hit.normal.y >= minGroundNormalY && hit.point.y >= candidatePos.y - 0.05f)
+                        if (hit.hit && hit.point.y >= candidatePos.y - 0.05f)
                         {
-                            candidatePos.y = hit.point.y;
-                            mMotion.verticalVelocity = 0.0f;
-                            mMotion.airborne = false;
-                            mMotion.grounded = true;
+                            if (hit.normal.y >= minGroundNormalY)
+                            {
+                                candidatePos.y = hit.point.y;
+                                mMotion.verticalVelocity = 0.0f;
+                                mMotion.airborne = false;
+                                mMotion.grounded = true;
+                            }
+                            else
+                            {
+                                // Steep non-walkable slope: prevent tunneling through single-sided terrain mesh
+                                // and slide downhill along the slope surface while staying airborne.
+                                candidatePos.y = std::max(candidatePos.y, hit.point.y + 0.01f);
+                                const glm::vec3 slopeN =
+                                        glm::length(hit.normal) > 1e-5f ? glm::normalize(hit.normal) : glm::vec3(0.0f, 1.0f, 0.0f);
+                                glm::vec3 vel3(mHorizontalVelocity.x, mMotion.verticalVelocity, mHorizontalVelocity.z);
+                                const float vn = glm::dot(vel3, slopeN);
+                                if (vn < 0.0f)
+                                {
+                                    vel3 -= slopeN * vn;
+                                }
+                                const glm::vec3 nXZ(slopeN.x, 0.0f, slopeN.z);
+                                const float nXZLen = glm::length(nXZ);
+                                if (nXZLen > 1e-4f)
+                                {
+                                    const glm::vec3 slideDir = nXZ / nXZLen;
+                                    if (glm::dot(glm::vec3(vel3.x, 0.0f, vel3.z), slideDir) < 1.5f)
+                                    {
+                                        vel3.x += slideDir.x * (mProfile->gravity * 0.5f * deltaTime);
+                                        vel3.z += slideDir.z * (mProfile->gravity * 0.5f * deltaTime);
+                                    }
+                                }
+                                mHorizontalVelocity = glm::vec3(vel3.x, 0.0f, vel3.z);
+                                mMotion.verticalVelocity = std::min(0.0f, vel3.y);
+                            }
                         }
                     }
                 }
@@ -1318,6 +1856,19 @@ namespace RAnimation
         InstanceSettings s = mInstance->GetInstanceSettings();
         s.mWorldPosition += delta;
         mMotion.position = s.mWorldPosition;
+        // Remove any horizontal velocity component pushing into the obstacle normal so airborne/gliding
+        // characters slide cleanly along walls instead of fighting Jolt pushback every frame.
+        const glm::vec3 pushXZ(delta.x, 0.0f, delta.z);
+        const float pushLen = glm::length(pushXZ);
+        if (pushLen > 1e-5f)
+        {
+            const glm::vec3 pushDir = pushXZ / pushLen;
+            const float vn = glm::dot(mHorizontalVelocity, pushDir);
+            if (vn < 0.0f)
+            {
+                mHorizontalVelocity -= pushDir * vn;
+            }
+        }
         mInstance->SetInstanceSettings(s);
     }
 
@@ -1347,8 +1898,11 @@ namespace RAnimation
             mNodes.locoSelect = graph->FindNode<CrossfadeSelect>(kLocoSelectNodeName);
             mNodes.stand = graph->FindNode<BlendSpace2D>(kStandNodeName);
             mNodes.crouch = graph->FindNode<BlendSpace2D>(kCrouchNodeName);
+            mNodes.carry = graph->FindNode<BlendSpace2D>(kCarryNodeName);
             mNodes.aim = graph->FindNode<BlendSpace1D>(kAimNodeName);
             mNodes.upperBodyLayer = graph->FindNode<LayeredBlend>(kUpperBodyLayerNodeName);
+            mNodes.landAdditive = graph->FindNode<AdditiveBlend>("LandAdditive");
+            mNodes.landAdditiveClip = graph->FindNode<ClipPlayer>("LandAdditiveClip");
             mNodes.upperBodySlot = graph->FindSlot(kUpperBodySlot);
             mNodes.fullBodySlot = graph->FindSlot(kFullBodySlot);
             mAppliedLocoSelect.clear();
@@ -1448,19 +2002,141 @@ namespace RAnimation
             nodes->crouch->InputX = mEasedDirectionDeg;
             nodes->crouch->InputY = mEasedSpeed;
         }
-
-        // selector
-        if (nodes->locoSelect != nullptr && mAnim.locoSelect != mAppliedLocoSelect)
+        if (nodes->carry != nullptr)
         {
-            if (nodes->locoSelect->SetActiveByName(mAnim.locoSelect, mAnim.locoRestart))
+            nodes->carry->InputX = mEasedDirectionDeg;
+            nodes->carry->InputY = mEasedSpeed;
+        }
+
+        // selector (Decision 2A: route grounded Stand -> Carry BlendSpace2D while carrying two-handed boxes)
+        const std::string desiredLocoSelect =
+                (mCarryLocomotionActive && mAnim.locoSelect == "stand" && nodes->carry != nullptr)
+                        ? std::string("carry")
+                        : mAnim.locoSelect;
+        bool exitedJumpLandFast = false;
+        if (nodes->locoSelect != nullptr && desiredLocoSelect != mAppliedLocoSelect)
+        {
+            const bool fastJumpStart = (desiredLocoSelect == "jump_start");
+            // Decision 6A: crisp 0.08 s exit crossfade when cancelling JumpLand directly into running stride.
+            const bool fastLandExit = (mAppliedLocoSelect == "jump_land" && desiredLocoSelect != "jump_land" && magnitude > 0.05f);
+            nodes->locoSelect->BlendTimeSec =
+                    fastJumpStart ? 0.06f : (fastLandExit ? 0.08f : (mProfile ? mProfile->locoBlendSec : 0.2f));
+            if (nodes->locoSelect->SetActiveByName(desiredLocoSelect, mAnim.locoRestart))
             {
-                mAppliedLocoSelect = mAnim.locoSelect;
+                mAppliedLocoSelect = desiredLocoSelect;
+                exitedJumpLandFast = fastLandExit;
+                // Skip the first 2 ground crouch anticipation frames of Jump_Start (t = 0.00..0.067 s)
+                // since physics launches immediately at v0 on Space press.
+                if (fastJumpStart &&
+                    nodes->locoSelect->ActiveIndex >= 0 &&
+                    static_cast<size_t>(nodes->locoSelect->ActiveIndex) < nodes->locoSelect->Inputs.size())
+                {
+                    if (auto* jumpClip = dynamic_cast<ClipPlayer*>(
+                                nodes->locoSelect->Inputs[static_cast<size_t>(nodes->locoSelect->ActiveIndex)].LinkedNode))
+                    {
+                        jumpClip->Time = 0.07f;
+                    }
+                }
             }
             else
             {
-                PushLog(fmt::format("graph has no LocoSelect input '{}'", mAnim.locoSelect));
-                mAppliedLocoSelect = mAnim.locoSelect; // report once
+                PushLog(fmt::format("graph has no LocoSelect input '{}'", desiredLocoSelect));
+                mAppliedLocoSelect = desiredLocoSelect; // report once
             }
+        }
+
+        // Decision 6A: moving JumpLand Additive knee-bend cushion (zero B-tier slots when Alpha == 0).
+        // Defer launching the envelope until JumpLand exits to Stand so Base Jump_Land and LandAdditive
+        // never double-stack into an exaggerated squat; cancel immediately on bunny-hop re-takeoff or death.
+        constexpr float kLandAdditiveDurationSec = 0.22f;
+        constexpr float kLandAdditiveStartTimeSec = 0.08f;
+        constexpr float kLandAdditivePeakAlpha = 0.25f;
+        const StateId deadId = (mShared && mShared->definition) ? mShared->definition->FindState("Dead") : kInvalidStateId;
+        const bool isDead = (mManager != nullptr && deadId != kInvalidStateId && mManager->IsActive(deadId));
+        if (mMotion.airborne || isDead)
+        {
+            mAnim.landAdditiveTrigger = false;
+            mPendingLandAdditive = false;
+            mLandAdditiveTimer = 0.0f;
+        }
+        else
+        {
+            if (mAnim.landAdditiveTrigger)
+            {
+                mAnim.landAdditiveTrigger = false;
+                if (mAppliedLocoSelect == "jump_land")
+                {
+                    mPendingLandAdditive = true;
+                }
+                else
+                {
+                    mPendingLandAdditive = false;
+                    mLandAdditiveTimer = kLandAdditiveDurationSec;
+                    if (nodes->landAdditiveClip != nullptr)
+                    {
+                        nodes->landAdditiveClip->Time = kLandAdditiveStartTimeSec;
+                    }
+                }
+            }
+            if (mPendingLandAdditive && mAppliedLocoSelect != "jump_land")
+            {
+                mPendingLandAdditive = false;
+                if (exitedJumpLandFast || magnitude > 0.05f)
+                {
+                    mLandAdditiveTimer = kLandAdditiveDurationSec;
+                    if (nodes->landAdditiveClip != nullptr)
+                    {
+                        nodes->landAdditiveClip->Time = kLandAdditiveStartTimeSec;
+                    }
+                }
+            }
+        }
+        if (mLandAdditiveTimer > 0.0f)
+        {
+            mLandAdditiveTimer = std::max(0.0f, mLandAdditiveTimer - dt);
+        }
+        if (nodes->landAdditive != nullptr)
+        {
+            if (mLandAdditiveTimer > 0.0f)
+            {
+                const float u = 1.0f - (mLandAdditiveTimer / kLandAdditiveDurationSec); // 0 -> 1
+                // Smooth 0.055 s attack (0..0.25) and natural 0.165 s decay (0.25..1.0), peak 0.25 (~10 cm knee dip).
+                const float env = (u < 0.25f) ? (u / 0.25f) : std::pow(1.0f - (u - 0.25f) / 0.75f, 1.6f);
+                nodes->landAdditive->Alpha = std::clamp(env * kLandAdditivePeakAlpha, 0.0f, 1.0f);
+            }
+            else
+            {
+                nodes->landAdditive->Alpha = 0.0f;
+            }
+        }
+
+        // Decision 2A + Airborne Foot IK gating: feed airborne state & runtime Idle stance mirroring to IKTargetContext.
+        if (nodes->graph != nullptr)
+        {
+            IKTargetContext& ikCtx = nodes->graph->IKTargets();
+            ikCtx.isAirborne = mMotion.airborne;
+            if (!mMotion.airborne && mMotion.speed > 0.35f && ikCtx.hasPreIKFootSample)
+            {
+                // Canonical forward is -Z: smaller Z means farther forward.
+                if (ikCtx.preIKFootRModel.z < ikCtx.preIKFootLModel.z - 0.025f)
+                {
+                    mWantMirroredIdle = true;
+                }
+                else if (ikCtx.preIKFootLModel.z < ikCtx.preIKFootRModel.z - 0.025f)
+                {
+                    mWantMirroredIdle = false;
+                }
+            }
+            const bool inStandIdle = (mAnim.locoSelect == "stand" && !mMotion.airborne && mMotion.speed < 0.25f);
+            const float targetMirror = (inStandIdle && mWantMirroredIdle) ? 1.0f : 0.0f;
+            const float halfLife = (targetMirror > mIdleMirrorAlpha) ? 0.10f : 0.08f;
+            const float k = (dt > 0.0f) ? (1.0f - std::exp(-0.693147f * dt / halfLife)) : 1.0f;
+            mIdleMirrorAlpha += (targetMirror - mIdleMirrorAlpha) * k;
+            if (mIdleMirrorAlpha < 1e-3f && targetMirror == 0.0f)
+            {
+                mIdleMirrorAlpha = 0.0f;
+            }
+            ikCtx.idleMirrorAlpha = mIdleMirrorAlpha;
         }
 
         // upper body layer + aim offset

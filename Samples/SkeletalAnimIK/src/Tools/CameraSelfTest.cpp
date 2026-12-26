@@ -129,6 +129,86 @@ namespace RAnimation
         ualCamera.Update(0.0f, input, target, aspect);
         check(ualCamera.headStatus == HeadPoseStatus::Valid, "valid attachment recovers after invalid target");
 
+        // ThirdPersonCamera: AlignBehindCharacter, proportional smooth scroll zoom, and Spring Arm collision pull-in
+        {
+            ThirdPersonCamera tp;
+            tp.AlignBehindCharacter(0.0f); // canonical -Z forward
+            const glm::vec3 fwd0 = tp.HorizontalForward();
+            check(glm::length(fwd0 - glm::vec3(0.0f, 0.0f, -1.0f)) < 1e-4f && std::abs(tp.pitchDeg - (-15.0f)) < 1e-4f,
+                  "ThirdPerson AlignBehindCharacter(0) faces -Z at -15 deg pitch");
+
+            tp.AlignBehindCharacter(90.0f); // forward = (-1, 0, 0)
+            const glm::vec3 fwd90 = tp.HorizontalForward();
+            check(glm::length(fwd90 - glm::vec3(-1.0f, 0.0f, 0.0f)) < 1e-4f,
+                  "ThirdPerson AlignBehindCharacter(90) faces -X");
+
+            tp.AlignBehindCharacter(0.0f);
+            CameraTarget tpTgt;
+            tpTgt.hasTarget = true;
+            tpTgt.targetWorldPos = glm::vec3(0.0f, 1.5f, 0.0f);
+            tp.distance = 4.0f;
+            tp.Update(0.016f, CameraInput{}, tpTgt, aspect);
+            const glm::vec3 camPos0 = glm::vec3(glm::inverse(tp.common.viewMatrix)[3]);
+            check(camPos0.z > 3.5f && camPos0.y > tpTgt.targetWorldPos.y + 0.5f,
+                  "ThirdPerson places camera behind (+Z) and slightly above shoulder looking down");
+
+            // Proportional scroll zoom: positive scroll moves closer, negative moves farther
+            CameraInput zoomIn;
+            zoomIn.scroll = 2.0f;
+            tp.Update(0.016f, zoomIn, tpTgt, aspect);
+            const float distCloser = tp.distance;
+            CameraInput zoomOut;
+            zoomOut.scroll = -4.0f;
+            tp.Update(0.016f, zoomOut, tpTgt, aspect);
+            check(distCloser < 4.0f && tp.distance > distCloser && tp.distance >= 0.8f && tp.distance <= 30.0f,
+                  "ThirdPerson mouse wheel zooms proportionally within [0.8, 30.0]");
+
+            // Spring Arm collision: instant pull-in on wall hit without mutating user desired distance, smooth recovery
+            tp.distance = 6.0f;
+            tp.smoothInit = false;
+            tp.springArmCollision = true;
+            tp.springArmMargin = 0.20f;
+            tp.Update(0.016f, CameraInput{}, tpTgt, aspect);
+            const auto wallHit = [](const glm::vec3&, const glm::vec3&, float& outFrac) -> bool
+            {
+                outFrac = 0.40f; // wall at 2.4 m along 6.0 m boom -> clamped arm = 2.2 m
+                return true;
+            };
+            tp.Update(0.016f, CameraInput{}, tpTgt, aspect, wallHit);
+            const float pulledDist = tp.currentArmDistance;
+            const auto noWall = [](const glm::vec3&, const glm::vec3&, float&) -> bool { return false; };
+            tp.Update(0.05f, CameraInput{}, tpTgt, aspect, noWall);
+            check(std::abs(tp.distance - 6.0f) < 1e-4f && std::abs(pulledDist - 2.2f) < 0.05f &&
+                          tp.currentArmDistance > pulledDist && tp.currentArmDistance < 6.0f,
+                  "ThirdPerson Spring Arm pulls in immediately on occlusion & recovers smoothly when clear");
+
+            // L1: close wall (< 0.55 m) must NOT push camera behind hit face; unobstructed zoom-in avoids double damping
+            const auto closeWall = [](const glm::vec3&, const glm::vec3&, float& outFrac) -> bool
+            {
+                outFrac = 0.05f; // wall at 0.30 m along 6.0 m boom
+                return true;
+            };
+            tp.Update(0.016f, CameraInput{}, tpTgt, aspect, closeWall);
+            check(tp.currentArmDistance < 0.30f && tp.currentArmDistance >= 0.15f,
+                  "ThirdPerson Spring Arm stays strictly in front of very close wall (<0.55 m)");
+
+            // L1 + M3: malformed pitchDeg is clamped even when !lookActive, and ApplyInput + UpdateTargetAndView match
+            tp.pitchDeg = 90.0f;
+            tp.distance = 5.0f;
+            tp.smoothInit = false;
+            tp.ApplyInput(0.016f, CameraInput{});
+            tp.UpdateTargetAndView(0.016f, tpTgt, aspect, noWall);
+            check(tp.pitchDeg <= 75.0f && std::isfinite(tp.common.viewMatrix[0][0]),
+                  "ThirdPerson clamps malformed pitchDeg without lookActive (no lookAtRH NaN)");
+
+            CameraInput zoomCloser;
+            zoomCloser.scroll = 3.0f;
+            tp.ApplyInput(0.016f, zoomCloser);
+            tp.UpdateTargetAndView(0.016f, tpTgt, aspect, noWall);
+            check(std::abs(tp.currentArmDistance - tp.smoothedDistance) < 1e-5f,
+                  "ThirdPerson unobstructed scroll-in tracks smoothedDistance directly (no double-damping)");
+        }
+
         fmt::print("\nCamera result: {}/{} passed\n", checks - failures, checks);
         return failures;
     }

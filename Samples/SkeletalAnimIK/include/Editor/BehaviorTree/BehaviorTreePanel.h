@@ -19,6 +19,7 @@ namespace RAnimation
     class BehaviorSystem;
     class CharacterSystem;
     class BehaviorTreeBrain;
+    class ModelInstance;
     struct Agent;
 
     // Behaviour tree editor window (§9, imgui-node-editor). Top-down tree: input pin on top, output pin at the
@@ -108,6 +109,11 @@ namespace RAnimation
         uint32_t mFocusNode = ~0u;
         int mAddType = 0;
         bool bFollowSelectedAgent = true;
+        std::weak_ptr<const ModelInstance> mFollowedInstance;
+        std::string mFollowedTreePath;
+        bool mExplicitLoad = false;
+        bool mCheckOverlapAfterMeasure = false;
+        std::map<uint32_t, glm::vec2> mLastNodeSizes;
         EntityId mLiveEntity = kInvalidEntityId;
         std::string mStatus;
         bool mStatusIsError = false;

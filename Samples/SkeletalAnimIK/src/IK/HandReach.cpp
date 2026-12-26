@@ -108,26 +108,37 @@ namespace RAnimation
                                     float handNormalOffset,
                                     float weight,
                                     const glm::vec3& poleWorld,
-                                    bool hasPole)
+                                    bool hasPole,
+                                    bool alignPalmRotation,
+                                    bool isRightHand,
+                                    float palmCenterAlongFingers)
     {
         IKTarget tgt;
         tgt.active = weight > 1e-4f;
         const glm::vec3 n = glm::length(surfaceNormalWorld) > 1e-5f ? glm::normalize(surfaceNormalWorld) : glm::vec3(0.0f, 1.0f, 0.0f);
-        tgt.position = hitPointWorld + n * handNormalOffset;
         tgt.weight = std::clamp(weight, 0.0f, 1.0f);
         tgt.hasPole = hasPole;
         tgt.polePosition = poleWorld;
 
-        // Build an orthonormal palm frame where +Y = fingers up along surface, +Z = outward normal.
+        // Project referenceUpWorld onto the surface tangent plane to get the finger direction (+Y).
         glm::vec3 upRef = glm::length(referenceUpWorld) > 1e-5f ? glm::normalize(referenceUpWorld) : glm::vec3(0.0f, 1.0f, 0.0f);
         if (std::fabs(glm::dot(upRef, n)) > 0.95f)
         {
             upRef = (std::fabs(n.x) < 0.9f) ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::vec3(0.0f, 0.0f, 1.0f);
         }
-        const glm::vec3 xAxis = glm::normalize(glm::cross(upRef, n));
-        const glm::vec3 yAxis = glm::normalize(glm::cross(n, xAxis));
-        tgt.rotation = glm::normalize(glm::quat_cast(glm::mat3(xAxis, yAxis, n)));
-        tgt.hasRotation = false; // Hand wrist rotation follows animation/overlay cleanly unless explicitly requested
+        const glm::vec3 fingersDir = glm::normalize(upRef - n * glm::dot(upRef, n));
+
+        // UAL_Mannequin hand bone local axes:
+        //   hand_r: +X = back of hand (+n), +Y = fingers (fingersDir), +Z = thumb = cross(+X, +Y)
+        //   hand_l: +X = palm (-n),         +Y = fingers (fingersDir), +Z = thumb = cross(+X, +Y)
+        const glm::vec3 handX = isRightHand ? n : -n;
+        const glm::vec3 handY = fingersDir;
+        const glm::vec3 handZ = glm::normalize(glm::cross(handX, handY));
+        tgt.rotation = glm::normalize(glm::quat_cast(glm::mat3(handX, handY, handZ)));
+        tgt.hasRotation = alignPalmRotation;
+
+        // Offset outward by palm thickness and shift wrist back along -fingersDir so palm center lands on hitPointWorld.
+        tgt.position = hitPointWorld + n * handNormalOffset - fingersDir * palmCenterAlongFingers;
         return tgt;
     }
 

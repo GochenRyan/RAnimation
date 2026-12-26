@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -38,6 +39,8 @@
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/ObjectLayer.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
 
@@ -97,8 +100,19 @@ namespace RAnimation
 
         constexpr JPH::ObjectLayer kLayerCharacter = 0;
         constexpr JPH::ObjectLayer kLayerStatic = 1;
+        constexpr JPH::ObjectLayer kLayerStaticRamp = 2;
         const JPH::BroadPhaseLayer kBpMoving(0);
         const JPH::BroadPhaseLayer kBpNonMoving(1);
+
+        struct StaticChannelFilter final : public JPH::ObjectLayerFilter
+        {
+            bool includeRamps = false;
+            explicit StaticChannelFilter(bool ramps) : includeRamps(ramps) {}
+            bool ShouldCollide(JPH::ObjectLayer inLayer) const override
+            {
+                return inLayer == kLayerStatic || (includeRamps && inLayer == kLayerStaticRamp);
+            }
+        };
         constexpr uint32_t kMaxStaticBodies = 2048;
         constexpr uint32_t kMaxDebugContacts = 4096;
         constexpr uint32_t kMaxDebugTerrainTris = 4096;
@@ -135,6 +149,7 @@ namespace RAnimation
             CollisionBodyKind kind = CollisionBodyKind::PerBone;
             float rootCapsuleScale = 1.0f;
             uint32_t shapeCount = 0;
+            uint32_t limbWallIgnoreMask = 0; // PerBone arm/foot extremities never shove the character root off static walls
             std::vector<CollisionShapeDesc::Type> shapeTypes; // for debugging / telemetry
         };
 
@@ -213,6 +228,10 @@ namespace RAnimation
         // it without a lock.
         std::vector<JPH::BodyID> statics;
         std::vector<bool> staticIsMesh;
+        std::vector<JPH::BodyID> dynamicObstacles;
+        std::vector<glm::vec3> dynamicObstacleHalfExtents;
+        std::vector<glm::vec3> dynamicObstacleCenters;
+        std::vector<glm::quat> dynamicObstacleRots;
         uint32_t staticMeshCount = 0;
         uint32_t staticTriangleCount = 0;
         double lastStaticBuildMs = 0.0;
@@ -259,15 +278,17 @@ namespace RAnimation
             jobsSingle = std::make_unique<JPH::JobSystemSingleThreaded>(JPH::cMaxPhysicsJobs);
             jobsPool = std::make_unique<JPH::JobSystemThreadPool>(JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers, poolThreads);
 
-            // Two object layers (characters, static level) on two broad-phase layers (the MOVING / NON_MOVING
-            // split Jolt recommends): character-character and character-static collide, static-static never.
-            bpLayers = std::make_unique<JPH::BroadPhaseLayerInterfaceTable>(2, 2);
+            // Three object layers (characters, static terrain/obstacles, static MoveOnly stair ramps) on two broad-phase
+            // layers (MOVING / NON_MOVING): character-character and character-static collide in Step(); static ramps are
+            // queried explicitly by capsule sweep & movement ground probes (ignored by Foot IK, camera, LOS, and PerBone contacts).
+            bpLayers = std::make_unique<JPH::BroadPhaseLayerInterfaceTable>(3, 2);
             bpLayers->MapObjectToBroadPhaseLayer(kLayerCharacter, kBpMoving);
             bpLayers->MapObjectToBroadPhaseLayer(kLayerStatic, kBpNonMoving);
-            objectPairFilter = std::make_unique<JPH::ObjectLayerPairFilterTable>(2);
+            bpLayers->MapObjectToBroadPhaseLayer(kLayerStaticRamp, kBpNonMoving);
+            objectPairFilter = std::make_unique<JPH::ObjectLayerPairFilterTable>(3);
             objectPairFilter->EnableCollision(kLayerCharacter, kLayerCharacter);
             objectPairFilter->EnableCollision(kLayerCharacter, kLayerStatic);
-            objectVsBpFilter = std::make_unique<JPH::ObjectVsBroadPhaseLayerFilterTable>(*bpLayers, 2, *objectPairFilter, 2);
+            objectVsBpFilter = std::make_unique<JPH::ObjectVsBroadPhaseLayerFilterTable>(*bpLayers, 2, *objectPairFilter, 3);
 
             physics = std::make_unique<JPH::PhysicsSystem>();
             physics->Init(maxBodies + kMaxStaticBodies, 0, maxBodyPairs, maxContactConstraints, *bpLayers, *objectVsBpFilter, *objectPairFilter);
@@ -298,6 +319,7 @@ namespace RAnimation
                 }
             }
             ClearStatics();
+            ClearDynamicObstacles();
             ownerByBody.clear();
             rawEvents.clear();
             bodyCount = 0;
@@ -331,12 +353,31 @@ namespace RAnimation
             return nullptr;
         }
 
+        static bool IsExtremityWallIgnoreBone(std::string_view boneName)
+        {
+            std::string lower;
+            lower.reserve(boneName.size());
+            for (char c : boneName)
+            {
+                lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+            }
+            return lower.find("hand") != std::string::npos ||
+                   lower.find("lowerarm") != std::string::npos ||
+                   lower.find("forearm") != std::string::npos ||
+                   lower.find("upperarm") != std::string::npos ||
+                   lower.find("foot") != std::string::npos ||
+                   lower.find("ball") != std::string::npos ||
+                   lower.find("toe") != std::string::npos;
+        }
+
         static JPH::ShapeSettings::ShapeResult BuildCompoundShape(const CollisionProfile& profile,
                                                                   std::vector<CollisionShapeDesc::Type>& outTypes,
+                                                                  uint32_t& outLimbWallIgnoreMask,
                                                                   std::string& outError)
         {
             JPH::MutableCompoundShapeSettings settings;
             outTypes.clear();
+            outLimbWallIgnoreMask = 0;
             for (const CollisionShapeDesc& d : profile.shapes)
             {
                 if (d.nodeIndex < 0)
@@ -347,6 +388,11 @@ namespace RAnimation
                 {
                     outError = fmt::format("'{}': more than {} shapes per body", profile.path, kMaxShapesPerBody);
                     return JPH::ShapeSettings::ShapeResult();
+                }
+                const uint32_t idx = static_cast<uint32_t>(outTypes.size());
+                if (idx < 32 && IsExtremityWallIgnoreBone(d.bone))
+                {
+                    outLimbWallIgnoreMask |= (1u << idx);
                 }
                 settings.AddShape(ToJph(d.center), ToJph(d.rotation), MakeShape(d).GetPtr());
                 outTypes.push_back(d.type);
@@ -408,10 +454,11 @@ namespace RAnimation
 
             const float safeScale = std::max(0.05f, scale);
             std::vector<CollisionShapeDesc::Type> types;
+            uint32_t limbIgnoreMask = 0;
             JPH::ShapeSettings::ShapeResult result =
                     kind == CollisionBodyKind::RootCapsule
                             ? BuildRootCapsuleShape(profile, safeScale, types, outError)
-                            : BuildCompoundShape(profile, types, outError);
+                            : BuildCompoundShape(profile, types, limbIgnoreMask, outError);
             if (!result.IsValid() || result.HasError())
             {
                 return false;
@@ -437,6 +484,7 @@ namespace RAnimation
             s.kind = kind;
             s.rootCapsuleScale = safeScale;
             s.shapeCount = static_cast<uint32_t>(types.size());
+            s.limbWallIgnoreMask = limbIgnoreMask;
             s.shapeTypes = std::move(types);
             accum[slot].Reset();
             ++bodyCount;
@@ -462,10 +510,11 @@ namespace RAnimation
                 return true;
             }
             std::vector<CollisionShapeDesc::Type> types;
+            uint32_t limbIgnoreMask = 0;
             JPH::ShapeSettings::ShapeResult result =
                     kind == CollisionBodyKind::RootCapsule
                             ? BuildRootCapsuleShape(profile, safeScale, types, outError)
-                            : BuildCompoundShape(profile, types, outError);
+                            : BuildCompoundShape(profile, types, limbIgnoreMask, outError);
             if (!result.IsValid() || result.HasError())
             {
                 return false;
@@ -475,6 +524,7 @@ namespace RAnimation
             s.kind = kind;
             s.rootCapsuleScale = safeScale;
             s.shapeCount = static_cast<uint32_t>(types.size());
+            s.limbWallIgnoreMask = limbIgnoreMask;
             s.shapeTypes = std::move(types);
             return true;
         }
@@ -642,6 +692,93 @@ namespace RAnimation
             lastStaticBuildMs = 0.0;
         }
 
+        void ClearDynamicObstacles()
+        {
+            if (!initialized || dynamicObstacles.empty())
+            {
+                return;
+            }
+            JPH::BodyInterface& bi = physics->GetBodyInterface();
+            for (const JPH::BodyID id : dynamicObstacles)
+            {
+                ownerByBody.erase(id.GetIndexAndSequenceNumber());
+                bi.RemoveBody(id);
+                bi.DestroyBody(id);
+            }
+            dynamicObstacles.clear();
+            dynamicObstacleHalfExtents.clear();
+            dynamicObstacleCenters.clear();
+            dynamicObstacleRots.clear();
+        }
+
+        void SyncDynamicObstaclesImpl(std::span<const StaticBoxDesc> boxes)
+        {
+            if (!initialized)
+            {
+                return;
+            }
+            JPH::BodyInterface& bi = physics->GetBodyInterface();
+            bool needRebuild = (boxes.size() != dynamicObstacles.size());
+            if (!needRebuild)
+            {
+                for (size_t i = 0; i < boxes.size(); ++i)
+                {
+                    const glm::vec3 half = glm::max(boxes[i].halfExtents, glm::vec3(0.01f));
+                    if (glm::length(half - dynamicObstacleHalfExtents[i]) > 1e-4f)
+                    {
+                        needRebuild = true;
+                        break;
+                    }
+                }
+            }
+            if (needRebuild)
+            {
+                ClearDynamicObstacles();
+                constexpr uint32_t kDynamicObstacleBit = 0x20000000u;
+                for (size_t i = 0; i < boxes.size(); ++i)
+                {
+                    const StaticBoxDesc& b = boxes[i];
+                    const glm::vec3 half = glm::max(b.halfExtents, glm::vec3(0.01f));
+                    const glm::quat rot = glm::normalize(b.rotation);
+                    const float convexRadius = std::min(JPH::cDefaultConvexRadius, 0.5f * std::min({half.x, half.y, half.z}));
+                    JPH::BodyCreationSettings bcs(
+                            new JPH::BoxShape(ToJph(half), convexRadius),
+                            ToJph(b.center),
+                            ToJph(rot),
+                            JPH::EMotionType::Static,
+                            kLayerStatic);
+                    const uint32_t owner = kStaticOwnerBit | kDynamicObstacleBit | static_cast<uint32_t>(i);
+                    bcs.mUserData = owner;
+                    JPH::Body* body = bi.CreateBody(bcs);
+                    if (body == nullptr)
+                    {
+                        continue;
+                    }
+                    bi.AddBody(body->GetID(), JPH::EActivation::DontActivate);
+                    dynamicObstacles.push_back(body->GetID());
+                    dynamicObstacleHalfExtents.push_back(half);
+                    dynamicObstacleCenters.push_back(b.center);
+                    dynamicObstacleRots.push_back(rot);
+                    ownerByBody[body->GetID().GetIndexAndSequenceNumber()] = owner;
+                }
+                return;
+            }
+
+            // Fast in-place pose update (only touches Jolt when the door actually moved).
+            for (size_t i = 0; i < boxes.size(); ++i)
+            {
+                const glm::vec3 c = boxes[i].center;
+                const glm::quat r = glm::normalize(boxes[i].rotation);
+                if (glm::length(c - dynamicObstacleCenters[i]) > 1e-5f ||
+                    std::fabs(glm::dot(r, dynamicObstacleRots[i])) < 1.0f - 1e-6f)
+                {
+                    bi.SetPositionAndRotation(dynamicObstacles[i], ToJph(c), ToJph(r), JPH::EActivation::DontActivate);
+                    dynamicObstacleCenters[i] = c;
+                    dynamicObstacleRots[i] = r;
+                }
+            }
+        }
+
         bool SetStaticSceneImpl(std::span<const StaticBoxDesc> boxes, std::span<const StaticMeshDesc> meshes, std::string& outError)
         {
             if (!initialized)
@@ -663,7 +800,7 @@ namespace RAnimation
                 const glm::vec3 half = glm::max(b.halfExtents, glm::vec3(0.01f));
                 const float convexRadius = std::min(JPH::cDefaultConvexRadius, 0.5f * std::min({half.x, half.y, half.z}));
                 JPH::BodyCreationSettings bcs(new JPH::BoxShape(ToJph(half), convexRadius), ToJph(b.center), ToJph(glm::normalize(b.rotation)),
-                                              JPH::EMotionType::Static, kLayerStatic);
+                                              JPH::EMotionType::Static, b.isRamp ? kLayerStaticRamp : kLayerStatic);
                 const uint32_t owner = kStaticOwnerBit | static_cast<uint32_t>(statics.size());
                 bcs.mUserData = owner;
                 JPH::Body* body = bi.CreateBody(bcs);
@@ -729,7 +866,7 @@ namespace RAnimation
 
         bool RayCastStaticImpl(const glm::vec3& from, const glm::vec3& to, float* outFraction) const
         {
-            if (!initialized || statics.empty())
+            if (!initialized || (statics.empty() && dynamicObstacles.empty()))
             {
                 return false;
             }
@@ -748,10 +885,10 @@ namespace RAnimation
             return true;
         }
 
-        bool RayCastTerrainImpl(const glm::vec3& from, const glm::vec3& to, TerrainRayHit& outHit) const
+        bool RayCastTerrainImpl(const glm::vec3& from, const glm::vec3& to, TerrainRayHit& outHit, bool includeRamps) const
         {
             outHit = TerrainRayHit{};
-            if (!initialized || statics.empty())
+            if (!initialized || (statics.empty() && dynamicObstacles.empty()))
             {
                 return false;
             }
@@ -764,7 +901,7 @@ namespace RAnimation
 
             JPH::ClosestHitCollisionCollector<JPH::CastRayCollector> collector;
             const JPH::SpecifiedBroadPhaseLayerFilter bpFilter(kBpNonMoving);
-            const JPH::SpecifiedObjectLayerFilter layerFilter(kLayerStatic);
+            const StaticChannelFilter layerFilter(includeRamps);
             physics->GetNarrowPhaseQuery().CastRay(ray, settings, collector, bpFilter, layerFilter);
             if (!collector.HadHit())
             {
@@ -800,6 +937,285 @@ namespace RAnimation
                 outHit.normal = ToGlm(body.GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, worldPoint));
             }
             return true;
+        }
+
+        bool SphereCastTerrainImpl(const glm::vec3& from,
+                                   const glm::vec3& to,
+                                   float radius,
+                                   TerrainRayHit& outHit,
+                                   bool includeRamps) const
+        {
+            outHit = TerrainRayHit{};
+            if (!initialized || (statics.empty() && dynamicObstacles.empty()))
+            {
+                return false;
+            }
+            const float r = std::clamp(radius, 0.01f, 0.5f);
+            const glm::vec3 dir = to - from;
+            if (glm::dot(dir, dir) <= 1e-10f)
+            {
+                return false;
+            }
+            JPH::SphereShape sphere(r);
+            const JPH::RShapeCast shapeCast = JPH::RShapeCast::sFromWorldTransform(
+                    &sphere, JPH::Vec3::sOne(), JPH::RMat44::sTranslation(JPH::RVec3(from.x, from.y, from.z)), ToJph(dir));
+            JPH::ShapeCastSettings settings;
+            settings.mBackFaceModeTriangles = JPH::EBackFaceMode::IgnoreBackFaces;
+            settings.mBackFaceModeConvex = JPH::EBackFaceMode::IgnoreBackFaces;
+            settings.mReturnDeepestPoint = true;
+
+            JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector;
+            const JPH::SpecifiedBroadPhaseLayerFilter bpFilter(kBpNonMoving);
+            const StaticChannelFilter layerFilter(includeRamps);
+            physics->GetNarrowPhaseQuery().CastShape(shapeCast, settings, JPH::RVec3::sZero(), collector, bpFilter, layerFilter);
+            if (!collector.HadHit())
+            {
+                return false;
+            }
+            const JPH::ShapeCastResult& hit = collector.mHit;
+            outHit.hit = true;
+            outHit.fraction = hit.mFraction;
+            outHit.point = ToGlm(hit.mContactPointOn2);
+            const glm::vec3 penAxis = ToGlm(hit.mPenetrationAxis);
+            const float penLen = glm::length(penAxis);
+            outHit.normal = penLen > 1e-6f ? (-penAxis / penLen) : glm::vec3(0.0f, 1.0f, 0.0f);
+
+            JPH::BodyLockRead lock(physics->GetBodyLockInterface(), hit.mBodyID2);
+            if (lock.Succeeded())
+            {
+                const JPH::Body& body = lock.GetBody();
+                const JPH::Shape* shape = body.GetShape();
+                if (shape != nullptr && shape->GetSubType() == JPH::EShapeSubType::Mesh)
+                {
+                    JPH::Shape::SupportingFace face;
+                    shape->GetSupportingFace(hit.mSubShapeID2, JPH::Vec3::sZero(), JPH::Vec3::sOne(), JPH::Mat44::sIdentity(), face);
+                    if (face.size() == 3)
+                    {
+                        outHit.hasTriangle = true;
+                        outHit.v0 = ToGlm(face[0]);
+                        outHit.v1 = ToGlm(face[1]);
+                        outHit.v2 = ToGlm(face[2]);
+                        const glm::vec3 cross = glm::cross(outHit.v1 - outHit.v0, outHit.v2 - outHit.v0);
+                        const float len = glm::length(cross);
+                        if (len > 1e-8f)
+                        {
+                            outHit.normal = cross / len;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+
+        void CapsuleSweepMoveImpl(const glm::vec3& startFootPos,
+                                  const glm::vec3& desiredDeltaXZ,
+                                  float radius,
+                                  float totalHeight,
+                                  float maxStepHeight,
+                                  float maxSlopeAngleDeg,
+                                  bool grounded,
+                                  CapsuleSweepResult& out) const
+        {
+            out = CapsuleSweepResult{};
+            out.endFootPos = startFootPos + glm::vec3(desiredDeltaXZ.x, 0.0f, desiredDeltaXZ.z);
+            if (!initialized || (statics.empty() && dynamicObstacles.empty()))
+            {
+                return;
+            }
+            const float r = std::clamp(radius, 0.12f, 0.65f);
+            constexpr float kFootClearance = 0.03f;
+            const float safeHeight = std::max(totalHeight, 2.0f * r + kFootClearance + 0.10f);
+            const float halfH = std::max(0.05f, 0.5f * (safeHeight - kFootClearance) - r);
+            const float centerOffsetY = kFootClearance + r + halfH;
+            const float minGroundNormalY = std::cos(glm::radians(std::clamp(maxSlopeAngleDeg, 0.0f, 89.0f)));
+
+            JPH::CapsuleShape capsule(halfH, r);
+            const JPH::SpecifiedBroadPhaseLayerFilter bpFilter(kBpNonMoving);
+            const StaticChannelFilter layerFilter(/*includeRamps=*/true);
+
+            glm::vec3 curFoot = startFootPos;
+
+            // 0) Initial depenetration pass: push horizontally out of static walls, and when grounded on a
+            // walkable slope steeper than arccos(r / (r + kFootClearance)) (~24.6 deg for r=0.30, c=0.03),
+            // lift vertically out of the slope in one shot so CastShape iterations start cleanly unpenetrated.
+            {
+                JPH::CollideShapeSettings colSettings;
+                colSettings.mBackFaceMode = JPH::EBackFaceMode::IgnoreBackFaces;
+                colSettings.mMaxSeparationDistance = 0.0f;
+                JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> colCollector;
+                const JPH::RMat44 startXf = JPH::RMat44::sTranslation(
+                        JPH::RVec3(curFoot.x, curFoot.y + centerOffsetY, curFoot.z));
+                physics->GetNarrowPhaseQuery().CollideShape(
+                        &capsule, JPH::Vec3::sOne(), startXf, colSettings, JPH::RVec3::sZero(), colCollector, bpFilter, layerFilter);
+                glm::vec3 depenXZ(0.0f);
+                float maxSlopeLift = 0.0f;
+                const float maxAllowedSlopeLift = std::max(maxStepHeight, r * 0.6f);
+                for (const JPH::CollideShapeResult& cr : colCollector.mHits)
+                {
+                    if (cr.mPenetrationDepth <= 1e-4f)
+                    {
+                        continue;
+                    }
+                    const glm::vec3 penAxis = ToGlm(cr.mPenetrationAxis);
+                    const float len = glm::length(penAxis);
+                    if (len <= 1e-6f)
+                    {
+                        continue;
+                    }
+                    const glm::vec3 n = -penAxis / len;
+                    if (n.y >= minGroundNormalY)
+                    {
+                        if (grounded)
+                        {
+                            const float lift = cr.mPenetrationDepth / std::max(n.y, 0.25f) + 0.005f;
+                            maxSlopeLift = std::max(maxSlopeLift, std::min(lift, maxAllowedSlopeLift));
+                        }
+                        continue;
+                    }
+                    const glm::vec3 nXZ(n.x, 0.0f, n.z);
+                    const float nXZLen = glm::length(nXZ);
+                    if (nXZLen > 1e-4f)
+                    {
+                        const glm::vec3 push = (nXZ / nXZLen) * std::min(cr.mPenetrationDepth + 0.002f, r);
+                        if (std::fabs(push.x) > std::fabs(depenXZ.x)) depenXZ.x = push.x;
+                        if (std::fabs(push.z) > std::fabs(depenXZ.z)) depenXZ.z = push.z;
+                    }
+                }
+                curFoot += depenXZ;
+                curFoot.y += maxSlopeLift;
+            }
+
+            glm::vec3 remaining(desiredDeltaXZ.x, 0.0f, desiredDeltaXZ.z);
+            JPH::ShapeCastSettings scSettings;
+            scSettings.mBackFaceModeTriangles = JPH::EBackFaceMode::IgnoreBackFaces;
+            scSettings.mBackFaceModeConvex = JPH::EBackFaceMode::IgnoreBackFaces;
+            scSettings.mReturnDeepestPoint = true;
+
+            auto castHorizontal = [&](const glm::vec3& footPos, const glm::vec3& moveVec, JPH::ShapeCastResult& outRes) -> bool
+            {
+                const JPH::RMat44 startXf = JPH::RMat44::sTranslation(
+                        JPH::RVec3(footPos.x, footPos.y + centerOffsetY, footPos.z));
+                const JPH::RShapeCast sc = JPH::RShapeCast::sFromWorldTransform(&capsule, JPH::Vec3::sOne(), startXf, ToJph(moveVec));
+                JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector;
+                physics->GetNarrowPhaseQuery().CastShape(sc, scSettings, JPH::RVec3::sZero(), collector, bpFilter, layerFilter);
+                if (!collector.HadHit())
+                {
+                    return false;
+                }
+                outRes = collector.mHit;
+                return true;
+            };
+
+            constexpr float kSkin = 0.005f;
+            for (int iter = 0; iter < 3; ++iter)
+            {
+                const float remLen = glm::length(remaining);
+                if (remLen <= 1e-5f)
+                {
+                    break;
+                }
+                JPH::ShapeCastResult hit;
+                if (!castHorizontal(curFoot, remaining, hit))
+                {
+                    curFoot += remaining;
+                    remaining = glm::vec3(0.0f);
+                    break;
+                }
+
+                const float safeT = std::max(0.0f, hit.mFraction - std::min(hit.mFraction, kSkin / remLen));
+                curFoot += remaining * safeT;
+                remaining *= (1.0f - safeT);
+
+                const glm::vec3 penAxis = ToGlm(hit.mPenetrationAxis);
+                const float penLen = glm::length(penAxis);
+                glm::vec3 n = penLen > 1e-6f ? (-penAxis / penLen) : glm::vec3(0.0f, 1.0f, 0.0f);
+                // Prefer exact geometric normal for MeshShape/BoxShape when available
+                {
+                    JPH::BodyLockRead lock(physics->GetBodyLockInterface(), hit.mBodyID2);
+                    if (lock.Succeeded())
+                    {
+                        const glm::vec3 surfN = ToGlm(lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, hit.mContactPointOn2));
+                        if (glm::length(surfN) > 1e-5f && glm::dot(surfN, n) > 0.25f)
+                        {
+                            n = glm::normalize(surfN);
+                        }
+                    }
+                }
+
+                // Walkable slope or StairRamp (grounded only): climb up along the ramp normal and keep sliding forward.
+                if (grounded && n.y >= minGroundNormalY)
+                {
+                    const float neededLift = std::max(0.0f, -(n.x * remaining.x + n.z * remaining.z) / std::max(n.y, 0.25f));
+                    curFoot.y += std::min(neededLift + 0.012f, std::max(0.05f, maxStepHeight));
+                    continue;
+                }
+
+                // Steep wall / riser: attempt grounded Step-Up first if headroom and height <= maxStepHeight.
+                bool didStepUp = false;
+                if (grounded && maxStepHeight > 0.02f && glm::length(remaining) > 1e-4f)
+                {
+                    const float wantLift = maxStepHeight + 0.02f;
+                    float availLift = wantLift;
+                    {
+                        JPH::ShapeCastResult upHit;
+                        if (castHorizontal(curFoot, glm::vec3(0.0f, wantLift, 0.0f), upHit))
+                        {
+                            availLift = std::max(0.0f, upHit.mFraction * wantLift - kSkin);
+                        }
+                    }
+                    if (availLift > 0.03f)
+                    {
+                        const glm::vec3 liftedFoot = curFoot + glm::vec3(0.0f, availLift, 0.0f);
+                        JPH::ShapeCastResult liftedHit;
+                        const bool blockedHigh = castHorizontal(liftedFoot, remaining, liftedHit);
+                        const float advanceFrac = blockedHigh
+                                                          ? std::max(0.0f, liftedHit.mFraction - std::min(liftedHit.mFraction, kSkin / glm::length(remaining)))
+                                                          : 1.0f;
+                        if (advanceFrac > 0.10f)
+                        {
+                            const glm::vec3 candXZ = curFoot + remaining * advanceFrac;
+                            TerrainRayHit groundHit;
+                            const glm::vec3 probeFrom(candXZ.x, curFoot.y + availLift, candXZ.z);
+                            const glm::vec3 probeTo(candXZ.x, curFoot.y - 0.05f, candXZ.z);
+                            if (RayCastTerrainImpl(probeFrom, probeTo, groundHit, /*includeRamps=*/true) &&
+                                groundHit.normal.y >= minGroundNormalY &&
+                                groundHit.point.y > curFoot.y + 0.01f &&
+                                groundHit.point.y <= curFoot.y + availLift)
+                            {
+                                curFoot = glm::vec3(candXZ.x, groundHit.point.y, candXZ.z);
+                                remaining *= (1.0f - advanceFrac);
+                                out.steppedUp = true;
+                                didStepUp = true;
+                            }
+                        }
+                    }
+                }
+                if (didStepUp)
+                {
+                    continue;
+                }
+
+                // Blocking wall: record normal and slide remaining horizontal displacement along wall plane.
+                const glm::vec3 wnRaw(n.x, 0.0f, n.z);
+                const float wnLen = glm::length(wnRaw);
+                if (wnLen > 1e-5f)
+                {
+                    const glm::vec3 wn = wnRaw / wnLen;
+                    out.hitWall = true;
+                    out.wallNormal = wn;
+                    const float into = glm::dot(remaining, wn);
+                    if (into < 0.0f)
+                    {
+                        remaining -= wn * into;
+                    }
+                }
+                else
+                {
+                    remaining = glm::vec3(0.0f);
+                }
+            }
+
+            out.endFootPos = curFoot;
         }
 
         void RecordContact(const JPH::BodyID& b1, const JPH::BodyID& b2, uint32_t sub1, uint32_t sub2, bool touching, const glm::vec3& normal)
@@ -922,27 +1338,46 @@ namespace RAnimation
                     return;
                 }
 
+                // Reaching arm/foot extremities in PerBone mode intentionally touch walls, handrails, tables,
+                // and stairs during IK interactions: record contact bit for telemetry/events, but never push
+                // the character's locomotion root away from the wall (torso/core shapes & RootCapsule own wall blocking).
+                const uint32_t charShapeBit = charShape < 32 ? (1u << charShape) : 0u;
+                if (charSlot < slots.size() && (slots[charSlot].limbWallIgnoreMask & charShapeBit) != 0u)
+                {
+                    accum[charSlot].shapeMask.fetch_or(charShapeBit, std::memory_order_relaxed);
+                    return;
+                }
+
                 const glm::vec3 push = pushDirOnChar * manifold.mPenetrationDepth;
-                accum[charSlot].AddWallPush(push, charShape < 32 ? (1u << charShape) : 0u);
+                accum[charSlot].AddWallPush(push, charShapeBit);
                 return;
             }
 
-            // Character vs character: half each. Character vs static box: the character takes all of it (7.2).
-            const float share = (static1 || static2) ? 1.0f : 0.5f;
-            const glm::vec3 push = n * (share * manifold.mPenetrationDepth);
-            if (!static1)
-            {
-                accum[slot1].Add(-push, shape1 < 32 ? (1u << shape1) : 0u);
-            }
-            if (!static2)
-            {
-                accum[slot2].Add(push, shape2 < 32 ? (1u << shape2) : 0u);
-            }
-            manifoldCount.fetch_add(1, std::memory_order_relaxed);
+            // Character vs static/dynamic box obstacle: extremities (hands/arms/feet) in PerBone mode intentionally
+            // touch doors, crates, and tables during IK interactions — record contact bit without shoving the
+            // locomotion root away, and use max-per-direction AddWallPush so torso shapes never stack pushes.
             if (static1 || static2)
             {
-                return; // the debug contact list holds character pairs (slot indices) only
+                const uint32_t charSlot = static1 ? slot2 : slot1;
+                const uint32_t charShape = static1 ? shape2 : shape1;
+                const glm::vec3 pushDirOnChar = static1 ? n : -n;
+                const uint32_t charShapeBit = charShape < 32 ? (1u << charShape) : 0u;
+                manifoldCount.fetch_add(1, std::memory_order_relaxed);
+                if (charSlot < slots.size() && (slots[charSlot].limbWallIgnoreMask & charShapeBit) != 0u)
+                {
+                    accum[charSlot].shapeMask.fetch_or(charShapeBit, std::memory_order_relaxed);
+                    return;
+                }
+                const glm::vec3 push = pushDirOnChar * manifold.mPenetrationDepth;
+                accum[charSlot].AddWallPush(push, charShapeBit);
+                return;
             }
+
+            // Character vs character: half each.
+            const glm::vec3 push = n * (0.5f * manifold.mPenetrationDepth);
+            accum[slot1].Add(-push, shape1 < 32 ? (1u << shape1) : 0u);
+            accum[slot2].Add(push, shape2 < 32 ? (1u << shape2) : 0u);
+            manifoldCount.fetch_add(1, std::memory_order_relaxed);
 
             CollisionContactDebug dbg;
             dbg.slotA = slot1;
@@ -1023,6 +1458,11 @@ namespace RAnimation
     {
         return mImpl->SetStaticSceneImpl(boxes, meshes, outError);
     }
+    void CollisionWorld::SyncDynamicObstacles(std::span<const StaticBoxDesc> boxes)
+    {
+        mImpl->SyncDynamicObstaclesImpl(boxes);
+    }
+    uint32_t CollisionWorld::DynamicObstacleCount() const { return static_cast<uint32_t>(mImpl->dynamicObstacles.size()); }
     uint32_t CollisionWorld::StaticCount() const { return static_cast<uint32_t>(mImpl->statics.size()); }
     uint32_t CollisionWorld::StaticMeshCount() const { return mImpl->staticMeshCount; }
     uint32_t CollisionWorld::StaticTriangleCount() const { return mImpl->staticTriangleCount; }
@@ -1038,9 +1478,58 @@ namespace RAnimation
     {
         return mImpl->RayCastStaticImpl(from, to, outFraction);
     }
-    bool CollisionWorld::RayCastTerrain(const glm::vec3& from, const glm::vec3& to, TerrainRayHit& outHit) const
+    bool CollisionWorld::RayCastTerrain(const glm::vec3& from, const glm::vec3& to, TerrainRayHit& outHit, bool includeRamps) const
     {
-        return mImpl->RayCastTerrainImpl(from, to, outHit);
+        return mImpl->RayCastTerrainImpl(from, to, outHit, includeRamps);
+    }
+    bool CollisionWorld::SphereCastTerrain(const glm::vec3& from,
+                                           const glm::vec3& to,
+                                           float radius,
+                                           TerrainRayHit& outHit,
+                                           bool includeRamps) const
+    {
+        return mImpl->SphereCastTerrainImpl(from, to, radius, outHit, includeRamps);
+    }
+    bool CollisionWorld::QueryGroundSupport(const glm::vec3& from,
+                                            const glm::vec3& to,
+                                            float maxSlopeAngleDeg,
+                                            TerrainRayHit& outHit,
+                                            bool includeRamps) const
+    {
+        if (!mImpl->RayCastTerrainImpl(from, to, outHit, includeRamps))
+        {
+            return false;
+        }
+        // If a zero-radius center ray lands on a narrow steep bevel / rock seam triangle
+        // (normal steeper than maxSlopeAngleDeg), confirm macro foot support with a 0.10 m sphere sweep
+        // (matched to the 0.12 m vertical tolerance so 0.10 * tan(49 deg) <= 0.12 m stays geometrically consistent).
+        const float minGroundNormalY = std::cos(glm::radians(std::clamp(maxSlopeAngleDeg, 0.0f, 89.0f)));
+        if (outHit.normal.y < minGroundNormalY)
+        {
+            constexpr float kFootConfirmRadius = 0.10f;
+            TerrainRayHit sphereHit;
+            const glm::vec3 sFrom = from + glm::vec3(0.0f, kFootConfirmRadius, 0.0f);
+            if (mImpl->SphereCastTerrainImpl(sFrom, to, kFootConfirmRadius, sphereHit, includeRamps) &&
+                sphereHit.normal.y >= minGroundNormalY &&
+                sphereHit.point.y <= from.y &&
+                std::fabs(sphereHit.point.y - outHit.point.y) <= 0.12f)
+            {
+                outHit.point.y = sphereHit.point.y;
+                outHit.normal = sphereHit.normal;
+            }
+        }
+        return true;
+    }
+    void CollisionWorld::CapsuleSweepMove(const glm::vec3& startFootPos,
+                                          const glm::vec3& desiredDeltaXZ,
+                                          float radius,
+                                          float totalHeight,
+                                          float maxStepHeight,
+                                          float maxSlopeAngleDeg,
+                                          bool grounded,
+                                          CapsuleSweepResult& out) const
+    {
+        mImpl->CapsuleSweepMoveImpl(startFootPos, desiredDeltaXZ, radius, totalHeight, maxStepHeight, maxSlopeAngleDeg, grounded, out);
     }
     void CollisionWorld::SetTerrainParams(const TerrainCollisionParams& params) { mImpl->terrainParams = params; }
     const TerrainCollisionParams& CollisionWorld::TerrainParams() const { return mImpl->terrainParams; }

@@ -82,7 +82,10 @@ void RAnimation::AppendLevelStaticsLines(const LevelStatics& statics, DebugLineL
 
     for (const StaticCollider& collider : statics.colliders)
     {
-        boxLines(collider.box, collider.tag == StaticColliderTag::Boundary ? orange : white, out);
+        const glm::vec3 color = (collider.tag == StaticColliderTag::Boundary)
+                                        ? orange
+                                        : (collider.tag == StaticColliderTag::StairRamp ? glm::vec3(0.1f, 0.95f, 0.65f) : white);
+        boxLines(collider.box, color, out);
     }
     for (const StaticZone& zone : statics.zones)
     {
@@ -129,5 +132,37 @@ void RAnimation::AppendLevelStaticsLines(const LevelStatics& statics, DebugLineL
         {
             out.Line(points.back()->position, points.front()->position, yellow * 0.5f);
         }
+    }
+
+    const glm::vec3 amber(1.0f, 0.72f, 0.12f);
+    for (const StaticHandrail& rail : statics.handrails)
+    {
+        for (size_t i = 0; i < rail.points.size(); ++i)
+        {
+            cross(rail.points[i], 0.08f, amber, out);
+            if (i + 1 < rail.points.size())
+            {
+                out.Line(rail.points[i], rail.points[i + 1], amber);
+            }
+        }
+    }
+
+    const glm::vec3 teal(0.15f, 0.92f, 0.78f);
+    for (const StaticLadder& lad : statics.ladders)
+    {
+        const glm::vec3 right = glm::normalize(glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), lad.frontNormal));
+        const float hw = 0.5f * lad.width;
+        out.Line(lad.bottomCenter - right * hw, lad.topCenter - right * hw, teal);
+        out.Line(lad.bottomCenter + right * hw, lad.topCenter + right * hw, teal);
+        const float span = std::max(0.0f, lad.topCenter.y - lad.bottomCenter.y);
+        const float step = std::max(0.15f, lad.rungSpacing);
+        const int count = static_cast<int>(std::floor(span / step + 0.5f));
+        for (int k = 0; k <= count; ++k)
+        {
+            const glm::vec3 rc(lad.bottomCenter.x, lad.bottomCenter.y + static_cast<float>(k) * step, lad.bottomCenter.z);
+            out.Line(rc - right * hw, rc + right * hw, amber);
+        }
+        const glm::vec3 topLand = lad.topCenter - lad.frontNormal * lad.topLandingDepth;
+        cross(topLand, 0.12f, green, out);
     }
 }

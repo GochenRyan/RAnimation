@@ -139,9 +139,99 @@ namespace RAnimation
         return h;
     }
 
-    void AutoLayoutTree(TreeDesc& desc, float spacingX, float spacingY)
+    namespace
     {
+        glm::vec2 EstimateBtNodeSize(const BtNodeDesc& n)
+        {
+            float w = 220.0f;
+            float h = 88.0f; // top pin + title + status + bottom pin
+            if (!n.label.empty()) h += 18.0f;
+            h += 18.0f * static_cast<float>(n.params.size());
+            for (const ParamDesc& p : n.params)
+            {
+                const size_t chars = p.name.size() + 3 + std::min<size_t>(28, p.bound ? (p.key.size() + 1) : 14);
+                w = std::max(w, 40.0f + 7.2f * static_cast<float>(chars));
+            }
+            return glm::vec2(w, h);
+        }
+
+        glm::vec2 BtNodeSizeOf(const BtNodeDesc& n, const std::map<uint32_t, glm::vec2>* measured)
+        {
+            if (measured != nullptr)
+            {
+                if (auto it = measured->find(n.id); it != measured->end() && it->second.x > 16.0f && it->second.y > 16.0f)
+                {
+                    return it->second;
+                }
+            }
+            return EstimateBtNodeSize(n);
+        }
+    } // namespace
+
+    bool HasOverlappingTreeNodes(const TreeDesc& desc,
+                                 const std::map<uint32_t, glm::vec2>* measuredSizes,
+                                 float minGapX,
+                                 float minGapY)
+    {
+        for (size_t i = 0; i < desc.nodes.size(); ++i)
+        {
+            const BtNodeDesc& a = desc.nodes[i];
+            const glm::vec2 sa = BtNodeSizeOf(a, measuredSizes);
+            for (size_t j = i + 1; j < desc.nodes.size(); ++j)
+            {
+                const BtNodeDesc& b = desc.nodes[j];
+                const glm::vec2 sb = BtNodeSizeOf(b, measuredSizes);
+                const bool overlapX = (a.editorPos.x < b.editorPos.x + sb.x + minGapX) &&
+                                      (b.editorPos.x < a.editorPos.x + sa.x + minGapX);
+                const bool overlapY = (a.editorPos.y < b.editorPos.y + sb.y + minGapY) &&
+                                      (b.editorPos.y < a.editorPos.y + sa.y + minGapY);
+                if (overlapX && overlapY)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    void AutoLayoutTree(TreeDesc& desc, float spacingX, float spacingY, const std::map<uint32_t, glm::vec2>* measuredSizes)
+    {
+        constexpr float kPadX = 56.0f;
+        constexpr float kPadY = 72.0f;
+
+        std::map<uint32_t, glm::vec2> sizes;
+        for (const BtNodeDesc& n : desc.nodes)
+        {
+            sizes[n.id] = BtNodeSizeOf(n, measuredSizes);
+        }
+
+        // First pass: measure depth of every reachable node and max rendered height per depth row.
+        std::set<uint32_t> depthVisited;
+        std::map<int, float> rowMaxH;
+        std::function<void(uint32_t, int)> measureDepth = [&](uint32_t id, int depth)
+        {
+            const BtNodeDesc* n = desc.Find(id);
+            if (n == nullptr || !depthVisited.insert(id).second) return;
+            rowMaxH[depth] = std::max(rowMaxH[depth], sizes[id].y);
+            for (uint32_t c : n->children)
+            {
+                measureDepth(c, depth + 1);
+            }
+        };
+        measureDepth(desc.rootId, 0);
+
+        std::map<int, float> depthY;
+        float curY = 0.0f;
+        for (const auto& [d, h] : rowMaxH)
+        {
+            depthY[d] = curY;
+            curY += std::max(spacingY, h + kPadY);
+        }
+
+        // Second pass: spread leaves horizontally using exact node widths so wide siblings never collide,
+        // and center each parent over its children while enforcing strict horizontal clearance per depth row.
         std::set<uint32_t> placed;
+        std::map<int, float> rowRightEdge;
         float nextLeafX = 0.0f;
         std::function<float(uint32_t, int)> place = [&](uint32_t id, int depth) -> float
         {
@@ -150,35 +240,43 @@ namespace RAnimation
             {
                 return nextLeafX;
             }
+            const glm::vec2 sz = sizes[id];
             float x = 0.0f;
             if (n->children.empty())
             {
                 x = nextLeafX;
-                nextLeafX += spacingX;
+                nextLeafX += std::max(spacingX, sz.x + kPadX);
             }
             else
             {
-                float first = 0.0f, last = 0.0f;
+                float firstCenter = 0.0f, lastCenter = 0.0f;
                 for (size_t i = 0; i < n->children.size(); ++i)
                 {
                     const float cx = place(n->children[i], depth + 1);
-                    if (i == 0)
-                        first = cx;
-                    last = cx;
+                    if (i == 0) firstCenter = cx;
+                    lastCenter = cx;
                 }
-                x = 0.5f * (first + last);
+                x = 0.5f * (firstCenter + lastCenter) - 0.5f * sz.x;
             }
-            n->editorPos = glm::vec2(x, static_cast<float>(depth) * spacingY);
-            return x;
+            if (auto it = rowRightEdge.find(depth); it != rowRightEdge.end())
+            {
+                x = std::max(x, it->second + kPadX);
+            }
+            rowRightEdge[depth] = x + sz.x;
+            nextLeafX = std::max(nextLeafX, x + sz.x + kPadX);
+            n->editorPos = glm::vec2(x, depthY[depth]);
+            return x + 0.5f * sz.x;
         };
         place(desc.rootId, 0);
-        float y = 0.0f;
+
+        float orphanY = 0.0f;
+        const float orphanX = nextLeafX + kPadX;
         for (BtNodeDesc& n : desc.nodes)
         {
             if (placed.count(n.id) == 0)
             {
-                n.editorPos = glm::vec2(nextLeafX + spacingX, y);
-                y += spacingY;
+                n.editorPos = glm::vec2(orphanX, orphanY);
+                orphanY += std::max(spacingY, sizes[n.id].y + kPadY);
             }
         }
     }

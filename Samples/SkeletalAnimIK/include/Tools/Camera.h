@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <string>
 
 #include <glm/glm.hpp>
@@ -21,6 +22,16 @@ namespace RAnimation
         Perspective = 0,
         Orthographic
     };
+
+    enum class ThirdPersonControlMode : int
+    {
+        CameraRelative = 0, // Action game: WASD relative to camera XZ, character smoothly faces movement (Aim strafes)
+        CharacterLocal = 1  // Classic: WASD in character local frame, Q/E turns manually
+    };
+
+    // Optional occlusion raycast for ThirdPerson Spring Arm: returns true and hit fraction [0..1]
+    // along (from -> to) when static world geometry blocks the camera boom.
+    using CameraOcclusionFn = std::function<bool(const glm::vec3& from, const glm::vec3& to, float& outFraction)>;
 
     // Per-frame input for the active camera, gathered from ImGui IO by the caller (Renderer). Kept free
     // of any windowing/ImGui type so the cameras stay testable and platform-agnostic.
@@ -106,25 +117,51 @@ namespace RAnimation
         void Reset() { *this = FirstPersonCamera{}; }
     };
 
-    // Third-person camera: orbits the target (its head) at a distance, with exp-lerp damped follow.
+    // Third-person camera: orbits a stable shoulder-height anchor with damped follow, proportional
+    // smooth mouse-wheel zoom, and optional Spring Arm collision pull-in.
     struct ThirdPersonCamera
     {
         CameraCommon common;
-        std::string headBoneName = "Head";
-        float distance = 5.0f; // orbit radius (Unreal's "arm length")
-        // Named yaw/pitch for consistency (Unreal represents everything as FRotator), but this is really
-        // an orbit: yaw is the azimuth (about world up, from +X) and pitch is the elevation of the camera
-        // on a sphere of radius `distance` around the target. The UI labels annotate that.
-        float pitchDeg = 15.0f;
-        float yawDeg = 315.0f;
-        float damping = 8.0f; // exp-lerp rate (larger = snappier)
+        std::string headBoneName = "Head"; // retained for USD level compatibility
+        float pivotHeight = 1.50f;         // shoulder/neck anchor height (m) at instance scale 1
+        float distance = 4.2f;             // desired orbit radius modified by scroll (clamped 0.8..30 m)
+        // ForwardFromAngles(yawDeg, pitchDeg) points from camera toward target (position = target - forward * dist).
+        // Therefore negative pitchDeg places the camera ABOVE the target looking slightly downward.
+        float pitchDeg = -15.0f;
+        float yawDeg = 270.0f; // 270 deg => forward (0, 0, -1), behind a canonical -Z facing character
+        float damping = 10.0f; // exp-lerp rate for target follow (larger = snappier)
+        float zoomDamping = 14.0f;
         float mouseSensitivity = 0.15f;
         float scrollSpeed = 1.0f;
+        ThirdPersonControlMode controlMode = ThirdPersonControlMode::CameraRelative;
+        float characterTurnRateDeg = 540.0f; // auto-orient speed for CameraRelative movement & Aim strafe
+        bool springArmCollision = true;
+        float springArmMargin = 0.20f; // stand-off from hit surface to prevent near-plane clipping
 
-        glm::vec3 smoothedTarget = glm::vec3(0.0f); // not serialized
+        glm::vec3 smoothedTarget = glm::vec3(0.0f); // runtime only
+        float smoothedDistance = 4.2f;              // runtime only (tracks user scroll distance)
+        float currentArmDistance = 4.2f;            // runtime only (post-collision effective boom length)
         bool smoothInit = false;
 
-        void Update(float deltaTime, const CameraInput& input, const CameraTarget& target, float aspect);
+        // Horizontal (XZ) unit vector the camera is looking toward.
+        glm::vec3 HorizontalForward() const;
+        // Places the camera directly behind a character facing canonical -Z rotated by characterYawDeg.
+        void AlignBehindCharacter(float characterYawDeg);
+
+        // Phase 1 (pre-agent / pre-scheduling): consume mouse look & scroll zoom once per frame so
+        // CameraRelative WASD and TierScheduler frustum culling see zero-frame-lag angles.
+        void ApplyInput(float deltaTime, const CameraInput& input);
+        // Phase 2 (post-animation): damp anchor follow, resolve Spring Arm occlusion, and build matrices.
+        void UpdateTargetAndView(float deltaTime,
+                                 const CameraTarget& target,
+                                 float aspect,
+                                 const CameraOcclusionFn& occlusion = nullptr);
+        // Convenience single-call update (ApplyInput + UpdateTargetAndView).
+        void Update(float deltaTime,
+                    const CameraInput& input,
+                    const CameraTarget& target,
+                    float aspect,
+                    const CameraOcclusionFn& occlusion = nullptr);
         void Reset() { *this = ThirdPersonCamera{}; }
     };
 
@@ -158,8 +195,12 @@ namespace RAnimation
         CameraCommon& ActiveCommon();
         const CameraCommon& ActiveCommon() const;
 
-        // Update the active camera from this frame's input + target.
-        void Update(float deltaTime, const CameraInput& input, const CameraTarget& target, float aspect);
+        // Update the active camera from this frame's input + target (+ optional Spring Arm occlusion callback).
+        void Update(float deltaTime,
+                    const CameraInput& input,
+                    const CameraTarget& target,
+                    float aspect,
+                    const CameraOcclusionFn& occlusion = nullptr);
 
         // Reset the active camera to its defaults (type preserved).
         void ResetActive();

@@ -23,8 +23,10 @@ struct GpuIKTwoBoneCmd
 
     float4 targetModelAndWeight;
     float4 poleModelAndSoftExt;
-    float4 groundNormalModelAndMaxTilt;
+    float4 groundNormalModelAndMaxPitch;
     float4 footUpLocalAndFootHeight;
+    float4 footFwdLocalAndMaxRoll;
+    float4 liftThresholdAndPad;
 };
 
 struct GpuIKAimCmd
@@ -335,26 +337,63 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
             continue;
         }
 
+        float effW = w;
+        if ((cmd.flags & 4u) != 0u)
+        {
+            float posDelta = length(target - pC);
+            float tPosRaw = clamp((posDelta - 0.001f) / 0.007f, 0.0f, 1.0f);
+            float tPos = tPosRaw * tPosRaw * (3.0f - 2.0f * tPosRaw);
+            float gNy = ((cmd.flags & 2u) != 0u) ? clamp(cmd.groundNormalModelAndMaxPitch.y, -1.0f, 1.0f) : 1.0f;
+            float tNormRaw = clamp((0.9995f - gNy) / 0.0035f, 0.0f, 1.0f);
+            float tNorm = tNormRaw * tNormRaw * (3.0f - 2.0f * tNormRaw);
+            effW = w * max(tPos, tNorm);
+            if (effW <= 1e-4f)
+            {
+                continue;
+            }
+        }
+
         float maxLen = (L1 + L2) * 0.999f;
         float minLen = min(abs(L1 - L2) + 1e-3f, maxLen * 0.999f);
-        float effDist = clamp(SoftCompressExtension(rawDist, maxLen, cmd.poleModelAndSoftExt.w), minLen, maxLen);
+        float curDist = length(pC - pA);
+        float effSoftStart = max(cmd.poleModelAndSoftExt.w, min(0.999f, curDist / max(maxLen, 1e-4f)));
+        float effDist = clamp(SoftCompressExtension(rawDist, maxLen, effSoftStart), minLen, maxLen);
         float3 dir = toTarget / rawDist;
 
         float cosAlpha = clamp((L1 * L1 + effDist * effDist - L2 * L2) / (2.0f * L1 * effDist), -1.0f, 1.0f);
         float sinAlpha = sqrt(max(0.0f, 1.0f - cosAlpha * cosAlpha));
 
-        float3 poleDir = ((cmd.flags & 8u) != 0u) ? (cmd.poleModelAndSoftExt.xyz - pA) : cmd.poleModelAndSoftExt.xyz;
+        bool hasExplicitPole = ((cmd.flags & 8u) != 0u);
+        float3 poleDir = hasExplicitPole ? (cmd.poleModelAndSoftExt.xyz - pA) : cmd.poleModelAndSoftExt.xyz;
         float3 bendDir = poleDir - dir * dot(poleDir, dir);
+        float3 curBend = (pB - pA) - dir * dot(pB - pA, dir);
+        float curBendLen = length(curBend);
+        if (!hasExplicitPole && curBendLen > 0.05f * L1 && length(bendDir) > 1e-4f)
+        {
+            float3 curN = curBend / curBendLen;
+            float3 defN = normalize(bendDir);
+            float alignDot = dot(curN, defN);
+            if (alignDot > 0.15f)
+            {
+                float tLen = clamp((curBendLen / L1 - 0.05f) / 0.10f, 0.0f, 1.0f);
+                float tAlign = clamp((alignDot - 0.15f) / 0.35f, 0.0f, 1.0f);
+                float blend = (tLen * tLen * (3.0f - 2.0f * tLen)) * (tAlign * tAlign * (3.0f - 2.0f * tAlign));
+                float3 mixed = lerp(defN, curN, blend);
+                if (length(mixed) > 1e-4f)
+                {
+                    bendDir = mixed;
+                }
+            }
+        }
         if (length(bendDir) < 1e-4f)
         {
-            float3 curBend = (pB - pA) - dir * dot(pB - pA, dir);
-            if (length(curBend) > 1e-4f)
+            if (curBendLen > 1e-4f)
             {
                 bendDir = curBend;
             }
             else
             {
-                float3 orthoRef = abs(dir.z) < 0.9f ? float3(0.0f, 0.0f, 1.0f) : float3(1.0f, 0.0f, 0.0f);
+                float3 orthoRef = abs(dir.z) < 0.9f ? float3(0.0f, 0.0f, -1.0f) : float3(1.0f, 0.0f, 0.0f);
                 bendDir = orthoRef - dir * dot(orthoRef, dir);
             }
         }
@@ -385,50 +424,86 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
 
         NodeTransformData trsA = g_localTrs[base + cmd.rootNode];
         NodeTransformData trsB = g_localTrs[base + cmd.midNode];
-        trsA.rotation = QuatSlerp(trsA.rotation, localANew, w);
-        trsB.rotation = QuatSlerp(trsB.rotation, localBNew, w);
+        trsA.rotation = QuatSlerp(trsA.rotation, localANew, effW);
+        trsB.rotation = QuatSlerp(trsB.rotation, localBNew, effW);
         g_localTrs[base + cmd.rootNode] = trsA;
         g_localTrs[base + cmd.midNode] = trsB;
 
         if ((cmd.flags & 2u) != 0u)
         {
-            bool liftedInStride = ((cmd.flags & 4u) != 0u) &&
-                                  ((pC.y - appliedPelvisDy) - cmd.footUpLocalAndFootHeight.w > 0.14f);
+            float liftThresh = max(0.01f, cmd.liftThresholdAndPad.x);
+            float normalFade = 1.0f;
+            if ((cmd.flags & 4u) != 0u)
+            {
+                float footLift = max(0.0f, (pC.y - appliedPelvisDy) - cmd.footUpLocalAndFootHeight.w);
+                float liftLo = 0.25f * liftThresh;
+                float tLift = clamp((footLift - liftLo) / max(1e-4f, liftThresh - liftLo), 0.0f, 1.0f);
+                normalFade = 1.0f - tLift * tLift * (3.0f - 2.0f * tLift);
+            }
+            float normW = effW * normalFade;
             float3 footUpRaw = cmd.footUpLocalAndFootHeight.xyz;
-            float3 targetNormalRaw = cmd.groundNormalModelAndMaxTilt.xyz;
-            if (!liftedInStride && length(footUpRaw) > 1e-5f && length(targetNormalRaw) > 1e-5f)
+            float3 footFwdRaw = cmd.footFwdLocalAndMaxRoll.xyz;
+            float3 targetNormalRaw = cmd.groundNormalModelAndMaxPitch.xyz;
+            if (normW > 1e-4f && length(footUpRaw) > 1e-5f && length(targetNormalRaw) > 1e-5f)
             {
                 float4 qCAfterAB = QuatNormalize(QuatMul(dqB, QuatMul(dqA, qC)));
                 float3 curFootUp = normalize(QuatRotate(qCAfterAB, normalize(footUpRaw)));
+                float3 curFootFwd = length(footFwdRaw) > 1e-5f
+                                        ? normalize(QuatRotate(qCAfterAB, normalize(footFwdRaw)))
+                                        : float3(0.0f, 0.0f, -1.0f);
                 float3 targetNormal = normalize(targetNormalRaw);
                 float4 dqFoot = RotationBetweenVectors(curFootUp, targetNormal);
                 if (dqFoot.w < 0.0f)
                 {
                     dqFoot = -dqFoot;
                 }
-                float tiltAng = 2.0f * acos(clamp(dqFoot.w, -1.0f, 1.0f));
-                float maxTilt = cmd.groundNormalModelAndMaxTilt.w;
-                if (tiltAng > maxTilt && tiltAng > 1e-5f)
+                float sinHalf = length(dqFoot.xyz);
+                if (sinHalf > 1e-5f)
                 {
-                    dqFoot = QuatAxisAngle(dqFoot.xyz, maxTilt);
+                    float ang = 2.0f * atan2(sinHalf, dqFoot.w);
+                    float3 aa = (dqFoot.xyz / sinHalf) * ang;
+                    float3 f = curFootFwd - curFootUp * dot(curFootFwd, curFootUp);
+                    if (length(f) < 1e-4f)
+                    {
+                        float3 refV = abs(curFootUp.z) < 0.9f ? float3(0.0f, 0.0f, -1.0f) : float3(1.0f, 0.0f, 0.0f);
+                        f = refV - curFootUp * dot(refV, curFootUp);
+                    }
+                    f = normalize(f);
+                    float3 r = normalize(cross(f, curFootUp));
+                    float mp = max(1e-3f, cmd.groundNormalModelAndMaxPitch.w);
+                    float mr = max(1e-3f, cmd.footFwdLocalAndMaxRoll.w > 0.0f ? cmd.footFwdLocalAndMaxRoll.w : mp);
+                    float pitch = dot(aa, r);
+                    float roll = dot(aa, f);
+                    float ell = (pitch * pitch) / (mp * mp) + (roll * roll) / (mr * mr);
+                    if (ell > 1.0f)
+                    {
+                        float invS = 1.0f / sqrt(ell);
+                        pitch *= invS;
+                        roll *= invS;
+                    }
+                    float3 clampedAa = r * pitch + f * roll;
+                    float clampedAng = length(clampedAa);
+                    dqFoot = clampedAng > 1e-5f ? QuatAxisAngle(clampedAa, clampedAng) : float4(0.0f, 0.0f, 0.0f, 1.0f);
                 }
                 float4 qCNew = QuatNormalize(QuatMul(dqFoot, qCAfterAB));
                 float4 localCNew = QuatNormalize(QuatMul(QuatConj(qBNew), qCNew));
                 NodeTransformData trsC = g_localTrs[base + cmd.endNode];
-                trsC.rotation = QuatSlerp(trsC.rotation, localCNew, w);
+                trsC.rotation = QuatSlerp(trsC.rotation, localCNew, normW);
                 g_localTrs[base + cmd.endNode] = trsC;
             }
         }
     }
 
-    // 3. Aim / Look-At command (1..4 weighted nodes)
+    // 3. Aim / Look-At command (1..4 weighted nodes, unified Head aim + upAxis roll stabilization)
     if (work.aim.nodeCount > 0u && work.aim.targetModelAndWeight.w > 1e-4f)
     {
         uint cnt = min(work.aim.nodeCount, (uint)GPU_IK_MAX_AIM_NODES);
         float3 targetPos = work.aim.targetModelAndWeight.xyz;
         float overallW = clamp(work.aim.targetModelAndWeight.w, 0.0f, 1.0f);
         float3 aimRaw = work.aim.aimAxisAndClampRad.xyz;
-        float3 aimLocal = length(aimRaw) > 1e-5f ? normalize(aimRaw) : float3(0.0f, 0.0f, 1.0f);
+        float3 aimLocal = length(aimRaw) > 1e-5f ? normalize(aimRaw) : float3(0.0f, 0.0325f, 0.9995f);
+        float3 upRaw = work.aim.upAxisAndDeadZoneRad.xyz;
+        float3 upLocal = length(upRaw) > 1e-5f ? normalize(upRaw) : float3(0.0f, 0.9995f, -0.0325f);
         float clampRad = work.aim.aimAxisAndClampRad.w;
         float deadZoneRad = work.aim.upAxisAndDeadZoneRad.w;
         float fadeOutRad = max(clampRad + 0.087266f, work.aim.fadeOutRad);
@@ -437,6 +512,9 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
         float aimWeights[4] = {work.aim.weights.x, work.aim.weights.y, work.aim.weights.z, work.aim.weights.w};
 
         float fadeWeight = overallW;
+        float rollWeight = 0.0f;
+        float3 curHeadAim0 = float3(0.0f, 0.0f, -1.0f);
+        float goalFrac = 0.0f;
         uint lastNode = aimNodes[cnt - 1u];
         if (lastNode < n)
         {
@@ -450,56 +528,83 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
             }
             else
             {
-                float3 curAim = normalize(QuatRotate(qHead, aimLocal));
-                float headAng = acos(clamp(dot(curAim, normalize(toHead)), -1.0f, 1.0f));
-                if (headAng >= fadeOutRad)
+                curHeadAim0 = normalize(QuatRotate(qHead, aimLocal));
+                float headAng = acos(clamp(dot(curHeadAim0, normalize(toHead)), -1.0f, 1.0f));
+                if (headAng <= deadZoneRad || headAng >= fadeOutRad)
                 {
                     fadeWeight = 0.0f;
                 }
-                else if (headAng > clampRad)
+                else
                 {
-                    fadeWeight *= 1.0f - (headAng - clampRad) / max(1e-4f, fadeOutRad - clampRad);
+                    if (headAng > clampRad)
+                    {
+                        fadeWeight *= 1.0f - (headAng - clampRad) / max(1e-4f, fadeOutRad - clampRad);
+                    }
+                    float maxTurn = max(0.0f, clampRad - deadZoneRad);
+                    goalFrac = clamp((min(headAng - deadZoneRad, maxTurn) / headAng) * fadeWeight, 0.0f, 1.0f);
+                    float dzRamp = (deadZoneRad > 1e-4f) ? clamp((headAng - deadZoneRad) / deadZoneRad, 0.0f, 1.0f) : 1.0f;
+                    rollWeight = fadeWeight * dzRamp;
                 }
             }
         }
 
-        if (fadeWeight > 1e-4f)
+        if (goalFrac > 1e-5f && fadeWeight > 1e-4f && lastNode < n)
         {
+            float remWeight[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            float acc = 0.0f;
+            for (int ri = (int)cnt - 1; ri >= 0; --ri)
+            {
+                uint rNode = aimNodes[ri];
+                float rw = (rNode < n) ? max(0.0f, aimWeights[ri]) : 0.0f;
+                acc += rw;
+                remWeight[ri] = acc;
+            }
+
             for (uint i = 0u; i < cnt; ++i)
             {
                 uint node = aimNodes[i];
-                float bw = aimWeights[i] * fadeWeight;
-                if (node >= n || bw <= 1e-4f)
+                float rw = max(0.0f, aimWeights[i]);
+                if (node >= n || rw <= 1e-4f || remWeight[i] <= 1e-4f)
                 {
                     continue;
                 }
+                float share = clamp(rw / remWeight[i], 0.0f, 1.0f);
 
-                float3 pos, sTmp;
-                float4 qGlob;
-                ComputeNodeGlobal(base, pOff, node, pos, qGlob, sTmp);
-                float3 toTarget = targetPos - pos;
+                float3 headPos, headScale;
+                float4 qHead;
+                ComputeNodeGlobal(base, pOff, lastNode, headPos, qHead, headScale);
+                float3 toTarget = targetPos - headPos;
                 if (length(toTarget) < 1e-4f)
                 {
                     continue;
                 }
                 float3 desiredDir = normalize(toTarget);
-                float3 curAim = normalize(QuatRotate(qGlob, aimLocal));
-                float ang = acos(clamp(dot(curAim, desiredDir), -1.0f, 1.0f));
-                if (ang <= deadZoneRad)
+                float3 goalDir = desiredDir;
+                if (goalFrac < 0.9999f)
                 {
-                    continue;
+                    float fullAng = acos(clamp(dot(curHeadAim0, desiredDir), -1.0f, 1.0f));
+                    float3 gAxis = cross(curHeadAim0, desiredDir);
+                    if (length(gAxis) > 1e-5f)
+                    {
+                        goalDir = normalize(QuatRotate(QuatAxisAngle(gAxis, fullAng * goalFrac), curHeadAim0));
+                    }
                 }
 
-                float effAng = min(ang - deadZoneRad, clampRad) * bw;
+                float3 curHeadAim = normalize(QuatRotate(qHead, aimLocal));
+                float remAng = acos(clamp(dot(curHeadAim, goalDir), -1.0f, 1.0f));
+                float effAng = remAng * share;
                 if (effAng <= 1e-5f)
                 {
                     continue;
                 }
-                float3 rotAxis = cross(curAim, desiredDir);
+                float3 rotAxis = cross(curHeadAim, goalDir);
                 if (length(rotAxis) < 1e-5f)
                 {
                     continue;
                 }
+                float3 pos, sTmp;
+                float4 qGlob;
+                ComputeNodeGlobal(base, pOff, node, pos, qGlob, sTmp);
                 float4 dq = QuatAxisAngle(rotAxis, effAng);
                 float4 qNew = QuatNormalize(QuatMul(dq, qGlob));
 
@@ -513,6 +618,35 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
                 NodeTransformData trsN = g_localTrs[base + node];
                 trsN.rotation = QuatNormalize(QuatMul(QuatConj(qParent), qNew));
                 g_localTrs[base + node] = trsN;
+            }
+
+            // Stabilize Head roll around curHeadAim using upAxis
+            float3 headPos, headScale;
+            float4 qHead;
+            ComputeNodeGlobal(base, pOff, lastNode, headPos, qHead, headScale);
+            float3 headFwd = normalize(QuatRotate(qHead, aimLocal));
+            float3 curUp = normalize(QuatRotate(qHead, upLocal));
+            float3 desUpRaw = float3(0.0f, 1.0f, 0.0f) - headFwd * headFwd.y;
+            float3 curUpProjRaw = curUp - headFwd * dot(curUp, headFwd);
+            if (length(desUpRaw) > 0.15f && length(curUpProjRaw) > 1e-4f)
+            {
+                float3 desUp = normalize(desUpRaw);
+                float3 curUpProj = normalize(curUpProjRaw);
+                float rollRad = atan2(dot(cross(curUpProj, desUp), headFwd), dot(curUpProj, desUp));
+                if (abs(rollRad) > 1e-4f && rollWeight > 1e-4f)
+                {
+                    float4 qNew = QuatNormalize(QuatMul(QuatAxisAngle(headFwd, rollRad * rollWeight), qHead));
+                    int p = g_parentMatrixIndices[pOff + lastNode];
+                    float4 qParent = float4(0.0f, 0.0f, 0.0f, 1.0f);
+                    if (p >= 0 && (uint)p < n)
+                    {
+                        float3 pTmp, sTmp;
+                        ComputeNodeGlobal(base, pOff, (uint)p, pTmp, qParent, sTmp);
+                    }
+                    NodeTransformData trsH = g_localTrs[base + lastNode];
+                    trsH.rotation = QuatNormalize(QuatMul(QuatConj(qParent), qNew));
+                    g_localTrs[base + lastNode] = trsH;
+                }
             }
         }
     }

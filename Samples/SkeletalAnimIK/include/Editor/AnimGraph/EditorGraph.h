@@ -1,6 +1,9 @@
 #pragma once
+#include <map>
 #include <string>
 #include <vector>
+
+#include <glm/glm.hpp>
 
 #include <AnimGraph/AnimGraphAsset.h>
 #include <AnimGraph/GraphDesc.h>
@@ -79,6 +82,15 @@ namespace RAnimation
 
         // Writes EditorDesc/Layout into the asset and re-finalises it (bumps Revision).
         void SyncToAsset(AnimGraphAsset& asset) const;
+
+        // Overlap detection & layered DAG auto-layout (left-to-right into Root, guaranteed zero node overlap).
+        // When measuredSizes is supplied (editor node id -> rendered pixel size), exact box dimensions are used.
+        bool HasOverlaps(const std::map<int, glm::vec2>* measuredSizes = nullptr,
+                         float minGapX = 24.0f,
+                         float minGapY = 20.0f) const;
+        void AutoLayout(const std::map<int, glm::vec2>* measuredSizes = nullptr,
+                        float padX = 95.0f,
+                        float padY = 32.0f);
 
         std::vector<EditorNode> Nodes;
         std::vector<EditorLink> Links;

@@ -153,6 +153,11 @@ namespace RAnimation
 
         const MontageDesc& Desc() const { return mDesc; }
         float Time() const { return mTime; }
+        // Externally scrubs playback time (clamped to clip duration) while preserving weight blend envelopes.
+        void SetTime(float timeSec)
+        {
+            mTime = mDesc.durationSec > 0.0f ? std::clamp(timeSec, 0.0f, mDesc.durationSec) : std::max(0.0f, timeSec);
+        }
         float Weight() const { return mWeight; }
         Phase CurrentPhase() const { return mPhase; }
         bool Finished() const { return mPhase == Phase::Finished; }

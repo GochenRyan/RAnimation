@@ -221,6 +221,7 @@ namespace RAnimation
         CrossfadeTracker mTracker;
         bool mSettled = true;
         bool mStarted = false;
+        bool mApplyIdleMirror = false;
     };
 
     // Layered blend with a bone mask: out[b] = lerp(Base[b], Layer[b], Alpha * Mask[b]) in local space. The

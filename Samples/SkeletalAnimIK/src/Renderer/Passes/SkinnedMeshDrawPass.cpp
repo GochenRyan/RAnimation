@@ -26,9 +26,16 @@ namespace RAnimation
             int worldPosOffset = 0;
             int pickIDBase = 0;
             int crowdInstanceBase = 0;
+            uint32_t selectedPickID = 0;
         };
 
-        nri::Pipeline* CreateSkinningPipeline(RenderContext& context, const char* vertexShader)
+        nri::Pipeline* CreateSkinningPipeline(RenderContext& context,
+                                              const char* vertexShader,
+                                              const char* fragmentShader = SHADER_SRC_DIR "/SkeletalAnimIK/assimp_skinning.fs",
+                                              nri::FillMode fillMode = nri::FillMode::SOLID,
+                                              nri::CullMode cullMode = nri::CullMode::BACK,
+                                              bool depthWrite = true,
+                                              nri::DepthBiasDesc depthBias = {})
         {
             nri::VertexStreamDesc vertexStreamDesc = {};
             vertexStreamDesc.bindingSlot = 0;
@@ -69,9 +76,10 @@ namespace RAnimation
             inputAssemblyDesc.topology = nri::Topology::TRIANGLE_LIST;
 
             nri::RasterizationDesc rasterizationDesc = {};
-            rasterizationDesc.fillMode = nri::FillMode::SOLID;
-            rasterizationDesc.cullMode = nri::CullMode::BACK;
+            rasterizationDesc.fillMode = fillMode;
+            rasterizationDesc.cullMode = cullMode;
             rasterizationDesc.frontCounterClockwise = true;
+            rasterizationDesc.depthBias = depthBias;
             rasterizationDesc.shadingRate = false;
 
             nri::MultisampleDesc multisampleDesc = {};
@@ -89,7 +97,7 @@ namespace RAnimation
 
             nri::DepthAttachmentDesc depthAttachmentDesc = {};
             depthAttachmentDesc.compareOp = nri::CompareOp::GREATER_EQUAL; // reversed-Z
-            depthAttachmentDesc.write = true;
+            depthAttachmentDesc.write = depthWrite;
             depthAttachmentDesc.boundsTest = false;
 
             nri::StencilAttachmentDesc stencilAttachmentDesc = {};
@@ -107,9 +115,7 @@ namespace RAnimation
             utils::ShaderCodeStorage shaderCodeStorage;
             nri::ShaderDesc shaderStages[] = {
                     utils::LoadShader(deviceDesc.graphicsAPI, vertexShader, shaderCodeStorage),
-                    utils::LoadShader(deviceDesc.graphicsAPI,
-                                      SHADER_SRC_DIR "/SkeletalAnimIK/assimp_skinning.fs",
-                                      shaderCodeStorage),
+                    utils::LoadShader(deviceDesc.graphicsAPI, fragmentShader, shaderCodeStorage),
             };
 
             nri::GraphicsPipelineDesc graphicsPipelineDesc = {};
@@ -165,8 +171,20 @@ namespace RAnimation
             return false;
         }
 
-        mPipeline = CreateSkinningPipeline(context, SHADER_SRC_DIR "/SkeletalAnimIK/assimp_skinning.vs");
-        mCrowdPipeline = CreateSkinningPipeline(context, SHADER_SRC_DIR "/SkeletalAnimIK/assimp_skinning_crowd.vs");
+        const char* kSkinVS = SHADER_SRC_DIR "/SkeletalAnimIK/assimp_skinning.vs";
+        const char* kCrowdVS = SHADER_SRC_DIR "/SkeletalAnimIK/assimp_skinning_crowd.vs";
+        const char* kSolidFS = SHADER_SRC_DIR "/SkeletalAnimIK/assimp_skinning.fs";
+        const char* kWireFS = SHADER_SRC_DIR "/SkeletalAnimIK/wireframe.fs";
+        const nri::DepthBiasDesc kOverlayBias = {2.0f, 0.0f, 1.5f};
+
+        mPipeline = CreateSkinningPipeline(context, kSkinVS, kSolidFS, nri::FillMode::SOLID, nri::CullMode::BACK, true);
+        mCrowdPipeline = CreateSkinningPipeline(context, kCrowdVS, kSolidFS, nri::FillMode::SOLID, nri::CullMode::BACK, true);
+        mWireframePipeline = CreateSkinningPipeline(context, kSkinVS, kWireFS, nri::FillMode::WIREFRAME, nri::CullMode::NONE, true);
+        mCrowdWireframePipeline = CreateSkinningPipeline(context, kCrowdVS, kWireFS, nri::FillMode::WIREFRAME, nri::CullMode::NONE, true);
+        mWireframeOverlayPipeline =
+                CreateSkinningPipeline(context, kSkinVS, kWireFS, nri::FillMode::WIREFRAME, nri::CullMode::BACK, false, kOverlayBias);
+        mCrowdWireframeOverlayPipeline =
+                CreateSkinningPipeline(context, kCrowdVS, kWireFS, nri::FillMode::WIREFRAME, nri::CullMode::BACK, false, kOverlayBias);
         return true;
     }
 
@@ -244,36 +262,59 @@ namespace RAnimation
                 return;
             }
 
+            const auto wireMode = context.sceneFrame->modelInstData != nullptr
+                                          ? context.sceneFrame->modelInstData->miWireframeMode
+                                          : ModelAndInstanceData::WireframeMode::Solid;
+
             PushConstants pushConstants = {};
             pushConstants.modelStride = static_cast<int>(boneCount);
             pushConstants.worldPosOffset = static_cast<int>(group.gpu.boneMatrixOffset);
             pushConstants.pickIDBase = static_cast<int>(group.pickBase);
             pushConstants.crowdInstanceBase = static_cast<int>(group.crowdInstanceBase);
+            pushConstants.selectedPickID = context.sceneFrame->selectedPickID;
 
             context.NRI.CmdSetPipelineLayout(context.commandBuffer,
                                              nri::BindPoint::GRAPHICS,
                                              *context.renderData.rdMaterialPipelineLayout);
-            context.NRI.CmdSetPipeline(context.commandBuffer, group.isTracks ? *mCrowdPipeline : *mPipeline);
             context.NRI.CmdSetRootConstants(context.commandBuffer,
                                             {0, &pushConstants, sizeof(pushConstants), 0, nri::BindPoint::GRAPHICS});
             context.NRI.CmdSetDescriptorSet(context.commandBuffer,
                                             {1, mDescriptorSets[context.frameIndex], nri::BindPoint::GRAPHICS});
-            model->DrawInstanced(context.renderData, group.drawInstanceCount);
+            if (wireMode == ModelAndInstanceData::WireframeMode::Wireframe)
+            {
+                context.NRI.CmdSetPipeline(context.commandBuffer, group.isTracks ? *mCrowdWireframePipeline : *mWireframePipeline);
+                model->DrawInstanced(context.renderData, group.drawInstanceCount);
+            }
+            else
+            {
+                context.NRI.CmdSetPipeline(context.commandBuffer, group.isTracks ? *mCrowdPipeline : *mPipeline);
+                model->DrawInstanced(context.renderData, group.drawInstanceCount);
+                if (wireMode == ModelAndInstanceData::WireframeMode::SolidPlusWireframe)
+                {
+                    context.NRI.CmdSetPipeline(
+                            context.commandBuffer, group.isTracks ? *mCrowdWireframeOverlayPipeline : *mWireframeOverlayPipeline);
+                    model->DrawInstanced(context.renderData, group.drawInstanceCount);
+                }
+            }
         }
     }
 
     void SkinnedMeshDrawPass::Cleanup(RRenderData& renderData)
     {
-        if (mPipeline != nullptr)
+        auto destroyPipe = [&](nri::Pipeline*& p)
         {
-            renderData.NRI.DestroyPipeline(mPipeline);
-            mPipeline = nullptr;
-        }
-        if (mCrowdPipeline != nullptr)
-        {
-            renderData.NRI.DestroyPipeline(mCrowdPipeline);
-            mCrowdPipeline = nullptr;
-        }
+            if (p != nullptr)
+            {
+                renderData.NRI.DestroyPipeline(p);
+                p = nullptr;
+            }
+        };
+        destroyPipe(mPipeline);
+        destroyPipe(mCrowdPipeline);
+        destroyPipe(mWireframePipeline);
+        destroyPipe(mCrowdWireframePipeline);
+        destroyPipe(mWireframeOverlayPipeline);
+        destroyPipe(mCrowdWireframeOverlayPipeline);
         mDescriptorSets.clear();
     }
 } // namespace RAnimation

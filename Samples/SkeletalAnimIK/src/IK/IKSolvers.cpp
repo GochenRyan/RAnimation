@@ -49,7 +49,8 @@ namespace RAnimation
                                          const IKTarget& target,
                                          const glm::mat4& instanceWorldInv,
                                          bool alignGroundNormal,
-                                         float maxFootTiltRad,
+                                         float maxFootPitchRad,
+                                         float maxFootRollRad,
                                          float weight,
                                          Pose& inoutPose,
                                          bool& hitLim)
@@ -86,23 +87,27 @@ namespace RAnimation
             }
             else if (alignGroundNormal && target.hasGroundNormal)
             {
+                const float normW = weight * std::clamp(target.groundNormalWeight, 0.0f, 1.0f);
+                if (normW <= 1e-4f)
+                {
+                    return;
+                }
                 const glm::quat qCAfter = glm::normalize(qParentEnd * inoutPose.bones[endNode].R);
                 const glm::vec3 footUpRaw = rig.Metrics().footUpAxis;
+                const glm::vec3 footFwdRaw = rig.Metrics().footForwardAxis;
                 const glm::vec3 curFootUp = glm::normalize(
                         qCAfter * (glm::length(footUpRaw) > 1e-5f ? glm::normalize(footUpRaw) : glm::vec3(0.0f, 1.0f, 0.0f)));
+                const glm::vec3 curFootFwd = glm::normalize(
+                        qCAfter * (glm::length(footFwdRaw) > 1e-5f ? glm::normalize(footFwdRaw) : glm::vec3(0.0f, 0.0f, -1.0f)));
                 // Covector (normal) world->model transform is inverse-transpose of worldInv = transpose(mat3(world)).
                 const glm::mat3 worldMat3 = glm::inverse(glm::mat3(instanceWorldInv));
                 const glm::vec3 groundNormalRaw = glm::transpose(worldMat3) * target.groundNormal;
                 const glm::vec3 groundNormalModel =
                         glm::length(groundNormalRaw) > 1e-5f ? glm::normalize(groundNormalRaw) : glm::vec3(0.0f, 1.0f, 0.0f);
-                glm::quat dqFoot = RotationBetweenVectors(curFootUp, groundNormalModel);
-                if (dqFoot.w < 0.0f) dqFoot = -dqFoot;
-                const float tiltAng = 2.0f * std::acos(std::clamp(dqFoot.w, -1.0f, 1.0f));
-                if (tiltAng > maxFootTiltRad && tiltAng > 1e-5f)
-                {
-                    dqFoot = glm::angleAxis(maxFootTiltRad, glm::normalize(glm::vec3(dqFoot.x, dqFoot.y, dqFoot.z)));
-                    hitLim = true;
-                }
+
+                // Split elliptical Pitch / Roll clamp in foot local frame (shared helper with GPU mirror).
+                const glm::quat dqFoot = ComputeClampedFootTilt(
+                        curFootUp, curFootFwd, groundNormalModel, maxFootPitchRad, maxFootRollRad, hitLim);
                 glm::quat localCNew = glm::normalize(glm::inverse(qParentEnd) * glm::normalize(dqFoot * qCAfter));
                 if (const IKJointLimit* limC = rig.FindLimitForNode(endNode))
                 {
@@ -110,7 +115,7 @@ namespace RAnimation
                     localCNew = ClampJointRotation(bindPose[static_cast<size_t>(endNode)].R, localCNew, *limC, &h);
                     hitLim = hitLim || h;
                 }
-                inoutPose.bones[endNode].R = glm::normalize(glm::slerp(inoutPose.bones[endNode].R, localCNew, weight));
+                inoutPose.bones[endNode].R = glm::normalize(glm::slerp(inoutPose.bones[endNode].R, localCNew, normW));
             }
         }
 
@@ -198,7 +203,8 @@ namespace RAnimation
                                      const glm::mat4& instanceWorldInv,
                                      Pose& inoutPose,
                                      bool alignGroundNormal,
-                                     float maxFootTiltRad)
+                                     float maxFootPitchRad,
+                                     float maxFootRollRad)
     {
         const auto t0 = std::chrono::steady_clock::now();
         IKSolverTelemetry tel;
@@ -243,9 +249,37 @@ namespace RAnimation
             return tel;
         }
 
+        // Decision 1B: on flat ground with near-zero displacement and flat ground normal, smoothly pass through
+        // the authored animation pose so straight-legged stances (e.g. Idle_Loop) never drift off the floor.
+        float effW = w;
+        if (target.additiveTerrainDelta)
+        {
+            const float posDelta = glm::length(targetModel - pC);
+            const float tPosRaw = std::clamp((posDelta - 0.001f) / 0.007f, 0.0f, 1.0f);
+            const float tPos = tPosRaw * tPosRaw * (3.0f - 2.0f * tPosRaw);
+            const glm::vec3 gNormRaw = glm::mat3(instanceWorldInv) * target.groundNormal;
+            const glm::vec3 gNormModel =
+                    glm::length(gNormRaw) > 1e-5f ? glm::normalize(gNormRaw) : glm::vec3(0.0f, 1.0f, 0.0f);
+            const float gNy = (alignGroundNormal && target.hasGroundNormal) ? std::clamp(gNormModel.y, -1.0f, 1.0f) : 1.0f;
+            const float tNormRaw = std::clamp((0.9995f - gNy) / 0.0035f, 0.0f, 1.0f);
+            const float tNorm = tNormRaw * tNormRaw * (3.0f - 2.0f * tNormRaw);
+            effW = w * std::max(tPos, tNorm);
+            if (effW <= 1e-4f)
+            {
+                tel.active = true;
+                tel.iterations = 0;
+                tel.positionErrorMm = posDelta * 1000.0f;
+                tel.solveTimeUs = MicrosSince(t0);
+                return tel;
+            }
+        }
+
         const float maxLen = (L1 + L2) * (chain.allowStretch ? std::max(1.0f, chain.maxStretchRatio) : 0.999f);
         const float minLen = std::min(std::fabs(L1 - L2) + 1e-3f, maxLen * 0.999f);
-        const float effDist = std::clamp(SoftCompressExtension(rawDist, maxLen, chain.softExtensionStart), minLen, maxLen);
+        // Never compress an already straight animation leg below its own authored extension.
+        const float curDist = glm::length(pC - pA);
+        const float effSoftStart = std::max(chain.softExtensionStart, std::min(0.999f, curDist / std::max(maxLen, 1e-4f)));
+        const float effDist = std::clamp(SoftCompressExtension(rawDist, maxLen, effSoftStart), minLen, maxLen);
         const glm::vec3 dir = toTarget / rawDist;
 
         const float stretchRatio = (chain.allowStretch && effDist > L1 + L2) ? (effDist / (L1 + L2)) : 1.0f;
@@ -261,16 +295,33 @@ namespace RAnimation
             poleDir = poleModel - pA;
         }
         glm::vec3 bendDir = poleDir - dir * glm::dot(poleDir, dir);
+        const glm::vec3 curBend = (pB - pA) - dir * glm::dot(pB - pA, dir);
+        const float curBendLen = glm::length(curBend);
+        // When no explicit pole position is supplied (e.g. Foot IK), preserve the animation's natural bend plane
+        // whenever the limb is already bent on the valid side of defaultPoleLocal (prevents twisting animated knees on flat ground).
+        if (!target.hasPole && curBendLen > 0.05f * L1 && glm::length(bendDir) > 1e-4f)
+        {
+            const glm::vec3 curN = curBend / curBendLen;
+            const glm::vec3 defN = glm::normalize(bendDir);
+            const float alignDot = glm::dot(curN, defN);
+            if (alignDot > 0.15f)
+            {
+                const float tLen = std::clamp((curBendLen / L1 - 0.05f) / 0.10f, 0.0f, 1.0f);
+                const float tAlign = std::clamp((alignDot - 0.15f) / 0.35f, 0.0f, 1.0f);
+                const float blend = (tLen * tLen * (3.0f - 2.0f * tLen)) * (tAlign * tAlign * (3.0f - 2.0f * tAlign));
+                const glm::vec3 mixed = glm::mix(defN, curN, blend);
+                if (glm::length(mixed) > 1e-4f) bendDir = mixed;
+            }
+        }
         if (glm::length(bendDir) < 1e-4f)
         {
-            const glm::vec3 curBend = (pB - pA) - dir * glm::dot(pB - pA, dir);
-            if (glm::length(curBend) > 1e-4f)
+            if (curBendLen > 1e-4f)
             {
                 bendDir = curBend;
             }
             else
             {
-                const glm::vec3 orthoRef = (std::fabs(dir.z) < 0.9f) ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
+                const glm::vec3 orthoRef = (std::fabs(dir.z) < 0.9f) ? glm::vec3(0.0f, 0.0f, -1.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
                 bendDir = orthoRef - dir * glm::dot(orthoRef, dir);
             }
         }
@@ -287,14 +338,88 @@ namespace RAnimation
                                            ? ExtractGlobalRot(globals[static_cast<size_t>(parentA)])
                                            : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
 
-        const glm::quat dqA = RotationBetweenVectors((pB - pA) / L1, glm::normalize(pBNew - pA));
-        const glm::quat qANew = glm::normalize(dqA * qA);
-        glm::quat localANew = glm::normalize(glm::inverse(qParentA) * qANew);
+        const glm::vec3 vABNew = glm::normalize(pBNew - pA);
+        const glm::vec3 vBCNew = glm::normalize(pCNew - pBNew);
+        glm::quat dqA = RotationBetweenVectors((pB - pA) / L1, vABNew);
+        glm::quat qANew = glm::normalize(dqA * qA);
 
-        const glm::vec3 vBCAfterA = dqA * ((pC - pB) / L2);
-        const glm::quat dqB = RotationBetweenVectors(vBCAfterA, glm::normalize(pCNew - pBNew));
-        const glm::quat qBNew = glm::normalize(dqB * dqA * qB);
-        glm::quat localBNew = glm::normalize(glm::inverse(qANew) * qBNew);
+        // Align the upper limb's axial roll so the mid-joint's anatomical bend axis matches the Two-Bone bend plane.
+        // - For strict 1-DOF Hinge elbows (lowerarm_l/r): desiredHinge = normalize(cross(bendDir, dir)) is unit-length
+        //   and smooth at ALL extension angles (zero bendSin==0.08 pop) and allows full axial roll alignment (bounded
+        //   naturally by upperarm's SwingTwist limit) so the hinge bends cleanly in the pole plane.
+        // - For SwingTwist knees (calf_l/r): allow up to ±85 deg * tBend alignment (bounded by thigh_l/r SwingTwist limits)
+        //   so high-step bends stay anatomically planar while standing Idle_Loop legs remain undisturbed.
+        const IKJointLimit* limB = rig.FindLimitForNode(midNode);
+        if (limB != nullptr && limB->type != IKLimitType::None)
+        {
+            const bool isStrictHinge = (limB->type == IKLimitType::Hinge);
+            const glm::vec3 bendCross = glm::cross(vABNew, vBCNew);
+            const float bendSin = glm::length(bendCross);
+            if (isStrictHinge || bendSin > 0.08f)
+            {
+                float tBend = 1.0f;
+                glm::vec3 desiredHinge(0.0f);
+                if (isStrictHinge)
+                {
+                    const glm::vec3 planeHinge = glm::cross(bendDir, dir);
+                    if (glm::length(planeHinge) > 1e-5f)
+                    {
+                        desiredHinge = glm::normalize(planeHinge);
+                    }
+                }
+                else
+                {
+                    const float tRaw = std::clamp((bendSin - 0.08f) / 0.17f, 0.0f, 1.0f);
+                    tBend = tRaw * tRaw * (3.0f - 2.0f * tRaw);
+                    desiredHinge = bendCross / bendSin;
+                }
+
+                glm::vec3 midBendAxisLocal(1.0f, 0.0f, 0.0f);
+                if (isStrictHinge && glm::length(limB->hingeAxis) > 1e-4f)
+                {
+                    midBendAxisLocal = glm::normalize(limB->hingeAxis);
+                    if (limB->minAngleDeg < 0.0f && std::fabs(limB->minAngleDeg) > std::fabs(limB->maxAngleDeg))
+                    {
+                        midBendAxisLocal = -midBendAxisLocal;
+                    }
+                }
+                else if (limB->type == IKLimitType::SwingTwist)
+                {
+                    const glm::vec3 tAx = glm::length(limB->twistAxis) > 1e-5f ? glm::normalize(limB->twistAxis) : glm::vec3(0.0f, 1.0f, 0.0f);
+                    const glm::vec3 refX = (std::fabs(tAx.x) < 0.9f) ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::vec3(0.0f, 0.0f, 1.0f);
+                    const glm::vec3 xAx = glm::normalize(refX - tAx * glm::dot(refX, tAx));
+                    const glm::vec3 zAx = glm::normalize(glm::cross(xAx, tAx));
+                    const float maxX = std::max(limB->swingPosXDeg, limB->swingNegXDeg);
+                    const float maxZ = std::max(limB->swingPosZDeg, limB->swingNegZDeg);
+                    midBendAxisLocal = (maxX >= maxZ)
+                                               ? ((limB->swingPosXDeg >= limB->swingNegXDeg) ? xAx : -xAx)
+                                               : ((limB->swingPosZDeg >= limB->swingNegZDeg) ? zAx : -zAx);
+                }
+
+                if (glm::length(desiredHinge) > 1e-4f)
+                {
+                    const glm::vec3 curHinge = qANew * (glm::normalize(bindPose[static_cast<size_t>(midNode)].R) * midBendAxisLocal);
+                    const glm::vec3 curP = curHinge - vABNew * glm::dot(curHinge, vABNew);
+                    const glm::vec3 desP = desiredHinge - vABNew * glm::dot(desiredHinge, vABNew);
+                    if (glm::length(curP) > 1e-4f && glm::length(desP) > 1e-4f)
+                    {
+                        const glm::vec3 curPN = glm::normalize(curP);
+                        const glm::vec3 desPN = glm::normalize(desP);
+                        float rollAng = std::atan2(glm::dot(glm::cross(curPN, desPN), vABNew),
+                                                   std::clamp(glm::dot(curPN, desPN), -1.0f, 1.0f));
+                        const float maxRollRad = isStrictHinge ? glm::radians(160.0f) : glm::radians(85.0f);
+                        rollAng = std::clamp(rollAng, -maxRollRad, maxRollRad) * tBend;
+                        if (std::fabs(rollAng) > 1e-5f)
+                        {
+                            const glm::quat qRoll = glm::angleAxis(rollAng, vABNew);
+                            dqA = glm::normalize(qRoll * dqA);
+                            qANew = glm::normalize(qRoll * qANew);
+                        }
+                    }
+                }
+            }
+        }
+        glm::quat localANew = glm::normalize(glm::inverse(qParentA) * qANew);
 
         bool hitLim = false;
         if (const IKJointLimit* limA = rig.FindLimitForNode(rootNode))
@@ -303,23 +428,35 @@ namespace RAnimation
             localANew = ClampJointRotation(bindPose[static_cast<size_t>(rootNode)].R, localANew, *limA, &h);
             hitLim = hitLim || h;
         }
-        if (const IKJointLimit* limB = rig.FindLimitForNode(midNode))
+        // Recompute elbow target from the post-clamp upper-limb rotation so the forearm compensates cleanly
+        // if upperarm hits its SwingTwist limit instead of drifting off the wall/target.
+        const glm::quat qAClamped = glm::normalize(qParentA * localANew);
+        const glm::quat dqAClamped = glm::normalize(qAClamped * glm::inverse(qA));
+        const glm::vec3 pBClamped = pA + dqAClamped * (pB - pA);
+        const glm::vec3 vBCGoalRaw = pCNew - pBClamped;
+        const glm::vec3 vBCGoal = (glm::length(vBCGoalRaw) > 1e-4f) ? glm::normalize(vBCGoalRaw) : vBCNew;
+        const glm::vec3 vBCAfterA = dqAClamped * ((pC - pB) / L2);
+        const glm::quat dqB = RotationBetweenVectors(vBCAfterA, vBCGoal);
+        const glm::quat qBNew = glm::normalize(dqB * dqAClamped * qB);
+        glm::quat localBNew = glm::normalize(glm::inverse(qAClamped) * qBNew);
+
+        if (limB != nullptr)
         {
             bool h = false;
             localBNew = ClampJointRotation(bindPose[static_cast<size_t>(midNode)].R, localBNew, *limB, &h);
             hitLim = hitLim || h;
         }
 
-        inoutPose.bones[rootNode].R = glm::normalize(glm::slerp(inoutPose.bones[rootNode].R, localANew, w));
-        inoutPose.bones[midNode].R = glm::normalize(glm::slerp(inoutPose.bones[midNode].R, localBNew, w));
+        inoutPose.bones[rootNode].R = glm::normalize(glm::slerp(inoutPose.bones[rootNode].R, localANew, effW));
+        inoutPose.bones[midNode].R = glm::normalize(glm::slerp(inoutPose.bones[midNode].R, localBNew, effW));
         if (stretchRatio > 1.0f + 1e-5f)
         {
-            const float blendedStretch = glm::mix(1.0f, stretchRatio, w);
+            const float blendedStretch = glm::mix(1.0f, stretchRatio, effW);
             inoutPose.bones[midNode].T *= blendedStretch;
             inoutPose.bones[endNode].T *= blendedStretch;
         }
 
-        ApplyEndEffectorOrientation(model, rig, endNode, target, instanceWorldInv, alignGroundNormal, maxFootTiltRad, w, inoutPose, hitLim);
+        ApplyEndEffectorOrientation(model, rig, endNode, target, instanceWorldInv, alignGroundNormal, maxFootPitchRad, maxFootRollRad, effW, inoutPose, hitLim);
 
         ComputeModelSpaceGlobals(parents, bindPose, inoutPose, globals);
         const glm::vec3 pFinal = glm::vec3(globals[static_cast<size_t>(endNode)][3]);
@@ -354,7 +491,8 @@ namespace RAnimation
         const auto& bindPose = model.GetBindPose();
         const uint32_t n = inoutPose.count;
         const glm::vec3 targetModel = glm::vec3(instanceWorldInv * glm::vec4(target.position, 1.0f));
-        const glm::vec3 aimLocal = glm::length(chain.aimAxis) > 1e-5f ? glm::normalize(chain.aimAxis) : glm::vec3(0.0f, 0.0f, 1.0f);
+        const glm::vec3 aimLocal = glm::length(chain.aimAxis) > 1e-5f ? glm::normalize(chain.aimAxis) : glm::vec3(0.0f, 0.0325f, 0.9995f);
+        const glm::vec3 upLocal = glm::length(chain.upAxis) > 1e-5f ? glm::normalize(chain.upAxis) : glm::vec3(0.0f, 0.9995f, -0.0325f);
         const float deadZoneRad = glm::radians(chain.deadZoneDeg);
         const float clampRad = glm::radians(chain.clampAngleDeg);
         const float fadeOutRad = glm::radians(std::max(chain.clampAngleDeg + 5.0f, chain.fadeOutAngleDeg));
@@ -369,14 +507,17 @@ namespace RAnimation
             return tel;
         }
         float fadeWeight = overallW;
+        float rollWeight = 0.0f;
+        glm::vec3 curHeadAim0(0.0f, 0.0f, -1.0f);
+        float goalFrac = 0.0f;
         {
             const glm::vec3 headPos = glm::vec3(globals[static_cast<size_t>(lastNode)][3]);
             const glm::vec3 toT = targetModel - headPos;
             if (glm::length(toT) < 1e-4f) return tel;
             const glm::quat qHead = ExtractGlobalRot(globals[static_cast<size_t>(lastNode)]);
-            const glm::vec3 curAim = glm::normalize(qHead * aimLocal);
-            const float headAng = std::acos(std::clamp(glm::dot(curAim, glm::normalize(toT)), -1.0f, 1.0f));
-            if (headAng >= fadeOutRad)
+            curHeadAim0 = glm::normalize(qHead * aimLocal);
+            const float headAng = std::acos(std::clamp(glm::dot(curHeadAim0, glm::normalize(toT)), -1.0f, 1.0f));
+            if (headAng <= deadZoneRad || headAng >= fadeOutRad)
             {
                 return tel;
             }
@@ -384,35 +525,74 @@ namespace RAnimation
             {
                 fadeWeight *= 1.0f - (headAng - clampRad) / std::max(1e-4f, fadeOutRad - clampRad);
             }
+            const float maxTurn = std::max(0.0f, clampRad - deadZoneRad);
+            goalFrac = std::clamp((std::min(headAng - deadZoneRad, maxTurn) / headAng) * fadeWeight, 0.0f, 1.0f);
+            const float dzRamp = (deadZoneRad > 1e-4f)
+                                         ? std::clamp((headAng - deadZoneRad) / deadZoneRad, 0.0f, 1.0f)
+                                         : 1.0f;
+            rollWeight = fadeWeight * dzRamp;
+            if (goalFrac <= 1e-5f)
+            {
+                return tel;
+            }
         }
 
+        // Distribute Head's true global aim error across spine/neck/head using normalized remaining shares
+        // so the chain closes 100% of goalFrac (and Head automatically compensates if spine/neck hit limits).
         bool hitLim = false;
         const size_t count = chain.nodeIndices.size();
+        std::vector<float> remWeight(count, 0.0f);
+        {
+            float acc = 0.0f;
+            for (int i = static_cast<int>(count) - 1; i >= 0; --i)
+            {
+                const int32_t node = chain.nodeIndices[static_cast<size_t>(i)];
+                const float rawW = (node >= 0 && static_cast<uint32_t>(node) < n)
+                                           ? std::max(0.0f, static_cast<size_t>(i) < chain.boneWeights.size()
+                                                                    ? chain.boneWeights[static_cast<size_t>(i)]
+                                                                    : (1.0f / static_cast<float>(count)))
+                                           : 0.0f;
+                acc += rawW;
+                remWeight[static_cast<size_t>(i)] = acc;
+            }
+        }
+
         for (size_t i = 0; i < count; ++i)
         {
             const int32_t node = chain.nodeIndices[i];
             if (node < 0 || static_cast<uint32_t>(node) >= n) continue;
-            const float bw = (i < chain.boneWeights.size() ? chain.boneWeights[i] : (1.0f / static_cast<float>(count))) * fadeWeight;
-            if (bw <= 1e-4f) continue;
+            const float rawW = std::max(0.0f, i < chain.boneWeights.size() ? chain.boneWeights[i] : (1.0f / static_cast<float>(count)));
+            if (rawW <= 1e-4f || remWeight[i] <= 1e-4f) continue;
+            const float share = std::clamp(rawW / remWeight[i], 0.0f, 1.0f);
 
             ComputeModelSpaceGlobals(parents, bindPose, inoutPose, globals);
-            const glm::vec3 pos = glm::vec3(globals[static_cast<size_t>(node)][3]);
-            const glm::vec3 toT = targetModel - pos;
+            const glm::vec3 headPos = glm::vec3(globals[static_cast<size_t>(lastNode)][3]);
+            const glm::vec3 toT = targetModel - headPos;
             if (glm::length(toT) < 1e-4f) continue;
             const glm::vec3 desiredDir = glm::normalize(toT);
 
-            const glm::quat qGlob = ExtractGlobalRot(globals[static_cast<size_t>(node)]);
-            const glm::vec3 curAim = glm::normalize(qGlob * aimLocal);
-            const float ang = std::acos(std::clamp(glm::dot(curAim, desiredDir), -1.0f, 1.0f));
-            if (ang <= deadZoneRad) continue;
+            glm::vec3 goalDir = desiredDir;
+            if (goalFrac < 0.9999f)
+            {
+                const float fullAng = std::acos(std::clamp(glm::dot(curHeadAim0, desiredDir), -1.0f, 1.0f));
+                glm::vec3 gAxis = glm::cross(curHeadAim0, desiredDir);
+                if (glm::length(gAxis) > 1e-5f)
+                {
+                    goalDir = glm::normalize(glm::angleAxis(fullAng * goalFrac, glm::normalize(gAxis)) * curHeadAim0);
+                }
+            }
 
-            const float effAng = std::min(ang - deadZoneRad, clampRad) * bw;
+            const glm::quat qHead = ExtractGlobalRot(globals[static_cast<size_t>(lastNode)]);
+            const glm::vec3 curHeadAim = glm::normalize(qHead * aimLocal);
+            const float remAng = std::acos(std::clamp(glm::dot(curHeadAim, goalDir), -1.0f, 1.0f));
+            const float effAng = remAng * share;
             if (effAng <= 1e-5f) continue;
 
-            glm::vec3 axis = glm::cross(curAim, desiredDir);
+            glm::vec3 axis = glm::cross(curHeadAim, goalDir);
             if (glm::length(axis) < 1e-5f) continue;
             axis = glm::normalize(axis);
 
+            const glm::quat qGlob = ExtractGlobalRot(globals[static_cast<size_t>(node)]);
             const glm::quat qNew = glm::normalize(glm::angleAxis(effAng, axis) * qGlob);
             const int32_t p = parents[static_cast<size_t>(node)];
             const glm::quat qParent = (p >= 0 && static_cast<size_t>(p) < globals.size())
@@ -426,6 +606,38 @@ namespace RAnimation
                 hitLim = hitLim || h;
             }
             inoutPose.bones[node].R = localNew;
+        }
+
+        // Stabilize Head roll around curHeadAim using upAxis so head up stays aligned with model +Y.
+        {
+            ComputeModelSpaceGlobals(parents, bindPose, inoutPose, globals);
+            const glm::quat qHead = ExtractGlobalRot(globals[static_cast<size_t>(lastNode)]);
+            const glm::vec3 headFwd = glm::normalize(qHead * aimLocal);
+            const glm::vec3 curUp = glm::normalize(qHead * upLocal);
+            const glm::vec3 desUpRaw = glm::vec3(0.0f, 1.0f, 0.0f) - headFwd * headFwd.y;
+            const glm::vec3 curUpProjRaw = curUp - headFwd * glm::dot(curUp, headFwd);
+            if (glm::length(desUpRaw) > 0.15f && glm::length(curUpProjRaw) > 1e-4f)
+            {
+                const glm::vec3 desUp = glm::normalize(desUpRaw);
+                const glm::vec3 curUpProj = glm::normalize(curUpProjRaw);
+                const float rollRad = std::atan2(glm::dot(glm::cross(curUpProj, desUp), headFwd), glm::dot(curUpProj, desUp));
+                if (std::fabs(rollRad) > 1e-4f && rollWeight > 1e-4f)
+                {
+                    const glm::quat qNew = glm::normalize(glm::angleAxis(rollRad * rollWeight, headFwd) * qHead);
+                    const int32_t p = parents[static_cast<size_t>(lastNode)];
+                    const glm::quat qParent = (p >= 0 && static_cast<size_t>(p) < globals.size())
+                                                      ? ExtractGlobalRot(globals[static_cast<size_t>(p)])
+                                                      : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+                    glm::quat localNew = glm::normalize(glm::inverse(qParent) * qNew);
+                    if (const IKJointLimit* lim = rig.FindLimitForNode(lastNode))
+                    {
+                        bool h = false;
+                        localNew = ClampJointRotation(bindPose[static_cast<size_t>(lastNode)].R, localNew, *lim, &h);
+                        hitLim = hitLim || h;
+                    }
+                    inoutPose.bones[lastNode].R = localNew;
+                }
+            }
         }
 
         ComputeModelSpaceGlobals(parents, bindPose, inoutPose, globals);
@@ -1455,7 +1667,7 @@ namespace RAnimation
 
             LimbEffector e;
             e.chain = ch;
-            e.target = *t;
+            e.target = (t->space != IKTargetSpace::World) ? ResolveIKTargetToWorld(model, rig, inoutPose, ctx, *t) : *t;
             e.isLeg = isLeg;
             e.hubNode = isLeg ? pelvisNode : chestNode;
             e.weight = lw;
@@ -1465,10 +1677,16 @@ namespace RAnimation
                 const int32_t endNode = ch->nodeIndices.back();
                 const glm::vec3 pEndAnim = glm::vec3(globals[static_cast<size_t>(endNode)][3]);
                 const float invScale = ctx.instanceScale > 1e-4f ? (1.0f / ctx.instanceScale) : 1.0f;
-                e.targetModel = pEndAnim + glm::vec3(0.0f, e.target.terrainDeltaY * invScale, 0.0f);
-                // Avoid tilting foot to ground normal when foot is lifted high in mid-stride.
+                const glm::vec3 deltaModelXZ = glm::vec3(ctx.instanceWorldInv * glm::vec4(e.target.terrainOffsetXZ, 0.0f));
+                e.targetModel = pEndAnim + glm::vec3(deltaModelXZ.x, e.target.terrainDeltaY * invScale, deltaModelXZ.z);
+                // Smoothly fade ground-normal alignment as the foot lifts in mid-stride (Decision 2A).
+                const float liftThresh = std::max(0.01f, ctx.settings != nullptr ? ctx.settings->footLiftThreshold : 0.14f);
                 const float footLift = std::max(0.0f, pEndAnim.y - rig.Metrics().footHeightOffset);
-                if (footLift > 0.14f)
+                const float liftLo = 0.25f * liftThresh;
+                const float tLift = std::clamp((footLift - liftLo) / std::max(1e-4f, liftThresh - liftLo), 0.0f, 1.0f);
+                const float normalFade = 1.0f - tLift * tLift * (3.0f - 2.0f * tLift);
+                e.target.groundNormalWeight *= normalFade;
+                if (e.target.groundNormalWeight <= 1e-4f)
                 {
                     e.target.hasGroundNormal = false;
                 }
@@ -1480,9 +1698,18 @@ namespace RAnimation
             limbs.push_back(std::move(e));
         }
 
+        float maxLegWeight = 0.0f;
+        for (const LimbEffector& L : limbs)
+        {
+            if (L.isLeg)
+            {
+                maxLegWeight = std::max(maxLegWeight, L.weight);
+            }
+        }
         const float pelvisDy = ctx.pelvisOffsetApplied
                                        ? 0.0f
-                                       : (ctx.forcePelvisDrop ? ctx.pelvisOffsetY : (ctx.pelvisOffsetY * ctx.pelvisOffsetWeight));
+                                       : (ctx.forcePelvisDrop ? ctx.pelvisOffsetY
+                                                              : (ctx.pelvisOffsetY * ctx.pelvisOffsetWeight * maxLegWeight));
 
         if (limbs.empty())
         {
@@ -1550,9 +1777,8 @@ namespace RAnimation
         const float comPull = std::clamp(ctx.fullBodyComPullWeight, 0.0f, 1.0f);
         const glm::vec3 origPelvisPos = glm::vec3(globals[static_cast<size_t>(pelvisNode)][3]);
         const glm::vec3 desiredPelvisPos = origPelvisPos + glm::vec3(0.0f, pelvisDy, 0.0f) + ctx.comDesiredOffsetModel;
-        const float maxFootTiltRad = ctx.settings != nullptr
-                                             ? glm::radians(std::max(ctx.settings->maxFootPitchDeg, ctx.settings->maxFootRollDeg))
-                                             : 0.61f;
+        const float maxFootPitchRad = ctx.settings != nullptr ? glm::radians(ctx.settings->maxFootPitchDeg) : 0.61f;
+        const float maxFootRollRad = ctx.settings != nullptr ? glm::radians(ctx.settings->maxFootRollDeg) : 0.349f;
 
         bool hitLim = false;
         int itersUsed = 0;
@@ -1693,8 +1919,8 @@ namespace RAnimation
                 tWorld.weight = L.weight;
                 IKChainDesc chCopy = *L.chain;
                 chCopy.weight = 1.0f;
-                const IKSolverTelemetry ltel =
-                        SolveTwoBoneIK(model, rig, chCopy, tWorld, ctx.instanceWorldInv, inoutPose, alignGround, maxFootTiltRad);
+                const IKSolverTelemetry ltel = SolveTwoBoneIK(
+                        model, rig, chCopy, tWorld, ctx.instanceWorldInv, inoutPose, alignGround, maxFootPitchRad, maxFootRollRad);
                 hitLim = hitLim || ltel.hitLimit;
             }
         }
@@ -2031,7 +2257,8 @@ namespace RAnimation
                                             L.target,
                                             ctx.instanceWorldInv,
                                             alignGround,
-                                            maxFootTiltRad,
+                                            maxFootPitchRad,
+                                            maxFootRollRad,
                                             L.weight,
                                             inoutPose,
                                             hitLim);
@@ -2063,13 +2290,15 @@ namespace RAnimation
                                    const glm::mat4& instanceWorldInv,
                                    Pose& inoutPose,
                                    bool alignGroundNormal,
-                                   float maxFootTiltRad)
+                                   float maxFootPitchRad,
+                                   float maxFootRollRad)
     {
         IKSolverTelemetry tel;
         switch (chain.solver)
         {
             case IKSolverType::TwoBone:
-                return SolveTwoBoneIK(model, rig, chain, target, instanceWorldInv, inoutPose, alignGroundNormal, maxFootTiltRad);
+                return SolveTwoBoneIK(
+                        model, rig, chain, target, instanceWorldInv, inoutPose, alignGroundNormal, maxFootPitchRad, maxFootRollRad);
             case IKSolverType::Aim:
                 return SolveAimIK(model, rig, chain, target, instanceWorldInv, inoutPose);
             case IKSolverType::Spline:
@@ -2087,7 +2316,8 @@ namespace RAnimation
                 tel = SolveJacobianDLS(model, rig, chain, target, instanceWorldInv, inoutPose);
                 break;
             default:
-                return SolveTwoBoneIK(model, rig, chain, target, instanceWorldInv, inoutPose, alignGroundNormal, maxFootTiltRad);
+                return SolveTwoBoneIK(
+                        model, rig, chain, target, instanceWorldInv, inoutPose, alignGroundNormal, maxFootPitchRad, maxFootRollRad);
         }
         // Apply end-effector orientation & ground-normal alignment for iterative positional solvers
         // (parity with TwoBone when hot-swapping Foot/Hand chains to CCD/FABRIK/PBIK/JacobianDLS).
@@ -2101,7 +2331,8 @@ namespace RAnimation
                                         target,
                                         instanceWorldInv,
                                         alignGroundNormal,
-                                        maxFootTiltRad,
+                                        maxFootPitchRad,
+                                        maxFootRollRad,
                                         w,
                                         inoutPose,
                                         orientHit);

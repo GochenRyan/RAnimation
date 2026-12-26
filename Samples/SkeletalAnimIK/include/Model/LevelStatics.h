@@ -20,8 +20,9 @@ namespace RAnimation
 
     enum class StaticColliderTag
     {
-        Obstacle, // blocks movement and line of sight
-        Boundary  // level wall: also blocks, and perception reports touching it
+        Obstacle,  // blocks movement and line of sight
+        Boundary,  // level wall: also blocks, and perception reports touching it
+        StairRamp  // MoveOnly invisible smooth ramp over stairs (ignored by Foot IK, camera, line-of-sight)
     };
 
     // Oriented box. halfExtents already include the prim's world scale; rotation has the scale removed.
@@ -79,15 +80,42 @@ namespace RAnimation
         glm::vec3 forward = glm::vec3(0.0f, 0.0f, -1.0f);
     };
 
+    // Authored handrail centerline polyline (RAIL_<route>_<index>, ranim:marker = "handrail").
+    struct StaticHandrail
+    {
+        std::string name;              // rail route name (e.g. Stair09_L)
+        float tubeRadius = 0.032f;     // ranim:radius in metres (never scaled by prim transform)
+        std::vector<glm::vec3> points; // ordered world-space centerline vertices (size >= 2)
+    };
+
+    // Authored vertical service ladder (LADDER_<route>_0/1, ranim:marker = "ladder").
+    struct StaticLadder
+    {
+        std::string name;                                    // ladder route name (e.g. Station10)
+        glm::vec3 bottomCenter = glm::vec3(0.0f);            // bottom rung centerline center (index 0)
+        glm::vec3 topCenter = glm::vec3(0.0f);               // top rung centerline center (index 1)
+        glm::vec3 frontNormal = glm::vec3(0.0f, 0.0f, 1.0f); // outward normal facing the climber (local +Z)
+        float rungRadius = 0.019f;                           // ranim:radius in metres
+        float rungSpacing = 0.30f;                           // ranim:rungSpacing in metres
+        float width = 0.52f;                                 // ranim:width clear inner rung width in metres
+        float topLandingDepth = 0.58f;                       // ranim:topOffset distance behind topCenter onto top platform
+    };
+
     struct LevelStatics
     {
         std::vector<StaticCollider> colliders;
         std::vector<StaticZone> zones;
         std::vector<StaticMarker> markers;
         std::vector<StaticIKStation> ikStations;
+        std::vector<StaticHandrail> handrails;
+        std::vector<StaticLadder> ladders;
         std::vector<std::string> warnings; // naming / attribute mismatches found while reading
 
-        bool Empty() const { return colliders.empty() && zones.empty() && markers.empty() && ikStations.empty(); }
+        bool Empty() const
+        {
+            return colliders.empty() && zones.empty() && markers.empty() && ikStations.empty() &&
+                   handrails.empty() && ladders.empty();
+        }
         // Smallest zone containing the point (nested zones report the inner one), or nullptr.
         const StaticZone* ZoneAt(const glm::vec3& point) const;
         // Waypoints of one route ordered by index.

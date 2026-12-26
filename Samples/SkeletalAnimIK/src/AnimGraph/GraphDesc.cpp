@@ -100,9 +100,9 @@ namespace RAnimation
             };
             addIkChain("IK_LeftLeg", "LeftLeg", "FootL");
             addIkChain("IK_RightLeg", "RightLeg", "FootR");
-            addIkChain("IK_LeftArm", "LeftArm", "HandL");
-            addIkChain("IK_RightArm", "RightArm", "HandR");
 
+            // Parent-before-child topological order: LookAt rotates spine_02/spine_03, so it MUST evaluate
+            // BEFORE LeftArm/RightArm; otherwise upper-torso gaze yaw displaces solved hands off walls/props!
             NodeDesc look;
             look.Type = "LookAt";
             look.Name = "IK_LookAt";
@@ -111,6 +111,9 @@ namespace RAnimation
             look.IKAlpha = 1.0f;
             look.Inputs.emplace_back("Source", curId);
             curId = desc.AddNode(look);
+
+            addIkChain("IK_LeftArm", "LeftArm", "HandL");
+            addIkChain("IK_RightArm", "RightArm", "HandR");
 
             NodeDesc twist;
             twist.Type = "TwistSolver";

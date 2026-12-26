@@ -74,6 +74,7 @@ namespace
 
     void SetF(const UsdPrim& p, int i, const char* f, float v) { p.SetCustomDataByKey(TfToken(CamKey(i, f)), VtValue(v)); }
     void SetI(const UsdPrim& p, int i, const char* f, int v) { p.SetCustomDataByKey(TfToken(CamKey(i, f)), VtValue(v)); }
+    void SetB(const UsdPrim& p, int i, const char* f, bool v) { p.SetCustomDataByKey(TfToken(CamKey(i, f)), VtValue(v)); }
     void SetStr(const UsdPrim& p, int i, const char* f, const std::string& v)
     {
         p.SetCustomDataByKey(TfToken(CamKey(i, f)), VtValue(v));
@@ -89,6 +90,22 @@ namespace
         if (x.IsHolding<float>())
         {
             v = x.Get<float>();
+        }
+    }
+    void GetI(const UsdPrim& p, int i, const char* f, int& v)
+    {
+        const VtValue x = p.GetCustomDataByKey(TfToken(CamKey(i, f)));
+        if (x.IsHolding<int>())
+        {
+            v = x.Get<int>();
+        }
+    }
+    void GetB(const UsdPrim& p, int i, const char* f, bool& v)
+    {
+        const VtValue x = p.GetCustomDataByKey(TfToken(CamKey(i, f)));
+        if (x.IsHolding<bool>())
+        {
+            v = x.Get<bool>();
         }
     }
     void GetStr(const UsdPrim& p, int i, const char* f, std::string& v)
@@ -152,12 +169,18 @@ namespace
 
         WriteCommon(p, 2, rig.thirdPerson.common);
         SetStr(p, 2, "headBoneName", rig.thirdPerson.headBoneName);
+        SetF(p, 2, "pivotHeight", rig.thirdPerson.pivotHeight);
         SetF(p, 2, "distance", rig.thirdPerson.distance);
         SetF(p, 2, "pitch", rig.thirdPerson.pitchDeg);
         SetF(p, 2, "yaw", rig.thirdPerson.yawDeg);
         SetF(p, 2, "damping", rig.thirdPerson.damping);
+        SetF(p, 2, "zoomDamping", rig.thirdPerson.zoomDamping);
         SetF(p, 2, "mouseSensitivity", rig.thirdPerson.mouseSensitivity);
         SetF(p, 2, "scrollSpeed", rig.thirdPerson.scrollSpeed);
+        SetI(p, 2, "controlMode", static_cast<int>(rig.thirdPerson.controlMode));
+        SetF(p, 2, "characterTurnRateDeg", rig.thirdPerson.characterTurnRateDeg);
+        SetB(p, 2, "springArmCollision", rig.thirdPerson.springArmCollision);
+        SetF(p, 2, "springArmMargin", rig.thirdPerson.springArmMargin);
 
         WriteCommon(p, 3, rig.stationary.common);
         SetVec3(p, 3, "position", rig.stationary.position);
@@ -190,12 +213,20 @@ namespace
 
         ReadCommon(p, 2, rig.thirdPerson.common);
         GetStr(p, 2, "headBoneName", rig.thirdPerson.headBoneName);
+        GetF(p, 2, "pivotHeight", rig.thirdPerson.pivotHeight);
         GetF(p, 2, "distance", rig.thirdPerson.distance);
         GetF(p, 2, "pitch", rig.thirdPerson.pitchDeg);
         GetF(p, 2, "yaw", rig.thirdPerson.yawDeg);
         GetF(p, 2, "damping", rig.thirdPerson.damping);
+        GetF(p, 2, "zoomDamping", rig.thirdPerson.zoomDamping);
         GetF(p, 2, "mouseSensitivity", rig.thirdPerson.mouseSensitivity);
         GetF(p, 2, "scrollSpeed", rig.thirdPerson.scrollSpeed);
+        int controlModeInt = static_cast<int>(rig.thirdPerson.controlMode);
+        GetI(p, 2, "controlMode", controlModeInt);
+        rig.thirdPerson.controlMode = static_cast<ThirdPersonControlMode>(std::clamp(controlModeInt, 0, 1));
+        GetF(p, 2, "characterTurnRateDeg", rig.thirdPerson.characterTurnRateDeg);
+        GetB(p, 2, "springArmCollision", rig.thirdPerson.springArmCollision);
+        GetF(p, 2, "springArmMargin", rig.thirdPerson.springArmMargin);
 
         ReadCommon(p, 3, rig.stationary.common);
         GetVec3(p, 3, "position", rig.stationary.position);
@@ -288,8 +319,16 @@ namespace
         const auto set = [&p](const char* field, const VtValue& v) { p.SetCustomDataByKey(TfToken(std::string("ranim:prop:") + field), v); };
         set("kind", VtValue(prop.kind));
         set("stationType", VtValue(prop.stationType));
+        if (!prop.gripArchetype.empty())
+        {
+            set("gripArchetype", VtValue(prop.gripArchetype));
+        }
         set("gripOffsetLocalR", VtValue(GfVec3f(prop.gripOffsetLocalR.x, prop.gripOffsetLocalR.y, prop.gripOffsetLocalR.z)));
         set("gripOffsetLocalL", VtValue(GfVec3f(prop.gripOffsetLocalL.x, prop.gripOffsetLocalL.y, prop.gripOffsetLocalL.z)));
+        set("handGripOffsetLocalR", VtValue(GfVec3f(prop.handGripOffsetLocalR.x, prop.handGripOffsetLocalR.y, prop.handGripOffsetLocalR.z)));
+        set("handGripOffsetLocalL", VtValue(GfVec3f(prop.handGripOffsetLocalL.x, prop.handGripOffsetLocalL.y, prop.handGripOffsetLocalL.z)));
+        set("gripRotationEulerLocalR", VtValue(GfVec3f(prop.gripRotationEulerLocalR.x, prop.gripRotationEulerLocalR.y, prop.gripRotationEulerLocalR.z)));
+        set("gripRotationEulerLocalL", VtValue(GfVec3f(prop.gripRotationEulerLocalL.x, prop.gripRotationEulerLocalL.y, prop.gripRotationEulerLocalL.z)));
         set("parentLocalOffset", VtValue(GfVec3f(prop.parentLocalOffset.x, prop.parentLocalOffset.y, prop.parentLocalOffset.z)));
         set("parentEntity", VtValue(static_cast<uint64_t>(prop.parentEntity)));
         set("twoHanded", VtValue(prop.twoHanded));
@@ -337,8 +376,16 @@ namespace
         {
             prop.stationType = it->second.Get<std::string>();
         }
+        if (const auto it = d.find("gripArchetype"); it != d.end() && it->second.IsHolding<std::string>())
+        {
+            prop.gripArchetype = it->second.Get<std::string>();
+        }
         readVec3("gripOffsetLocalR", prop.gripOffsetLocalR);
         readVec3("gripOffsetLocalL", prop.gripOffsetLocalL);
+        readVec3("handGripOffsetLocalR", prop.handGripOffsetLocalR);
+        readVec3("handGripOffsetLocalL", prop.handGripOffsetLocalL);
+        readVec3("gripRotationEulerLocalR", prop.gripRotationEulerLocalR);
+        readVec3("gripRotationEulerLocalL", prop.gripRotationEulerLocalL);
         readVec3("parentLocalOffset", prop.parentLocalOffset);
         if (const auto it = d.find("parentEntity"); it != d.end())
         {
@@ -727,6 +774,30 @@ namespace RAnimation
             out.warnings.push_back(std::move(message));
         };
 
+        struct RawRailVertex
+        {
+            std::string route;
+            std::string path;
+            int index = -1;
+            float radius = 0.032f;
+            glm::vec3 pos = glm::vec3(0.0f);
+        };
+        std::vector<RawRailVertex> railVertices;
+
+        struct RawLadderVertex
+        {
+            std::string route;
+            std::string path;
+            int index = -1;
+            float radius = 0.019f;
+            float rungSpacing = 0.30f;
+            float width = 0.52f;
+            float topOffset = 0.58f;
+            glm::vec3 pos = glm::vec3(0.0f);
+            glm::vec3 frontNormal = glm::vec3(0.0f, 0.0f, 1.0f);
+        };
+        std::vector<RawLadderVertex> ladderVertices;
+
         for (const UsdPrim& prim : stage->Traverse())
         {
             const std::string name = prim.GetName().GetString();
@@ -740,7 +811,9 @@ namespace RAnimation
             {
                 warn(fmt::format("'{}' is named like a collider but has no ranim:collider (run tag_static_props)", path));
             }
-            if ((StartsWith(name, "ZONE_") || StartsWith(name, "WP_") || StartsWith(name, "SPAWN_")) && marker.empty())
+            if ((StartsWith(name, "ZONE_") || StartsWith(name, "WP_") || StartsWith(name, "SPAWN_") ||
+                 StartsWith(name, "RAIL_") || StartsWith(name, "LADDER_")) &&
+                marker.empty())
             {
                 warn(fmt::format("'{}' is named like a marker but has no ranim:marker (run tag_static_props)", path));
             }
@@ -759,6 +832,10 @@ namespace RAnimation
                 if (tag == "boundary" || (tag.empty() && StartsWith(name, "BND_")))
                 {
                     c.tag = StaticColliderTag::Boundary;
+                }
+                else if (tag == "stair_ramp")
+                {
+                    c.tag = StaticColliderTag::StairRamp;
                 }
                 else if (!tag.empty() && tag != "obstacle")
                 {
@@ -825,6 +902,88 @@ namespace RAnimation
                 }
                 out.markers.push_back(std::move(m));
             }
+            else if (marker == "handrail")
+            {
+                RawRailVertex rv;
+                rv.path = path;
+                rv.pos = glm::vec3(world[3]);
+                rv.route = ReadStringAttr(prim, "ranim:route");
+                int index = -1;
+                const bool hasIndex = ReadIntAttr(prim, "ranim:index", index);
+                float rad = 0.032f;
+                if (ReadFloatAttr(prim, "ranim:radius", rad) && rad > 1e-4f)
+                {
+                    rv.radius = rad;
+                }
+                const size_t lastUnderscore = name.find_last_of('_');
+                if (StartsWith(name, "RAIL_") && lastUnderscore != std::string::npos && lastUnderscore > 5)
+                {
+                    if (rv.route.empty())
+                    {
+                        rv.route = name.substr(5, lastUnderscore - 5);
+                    }
+                    if (!hasIndex)
+                    {
+                        const std::string digits = name.substr(lastUnderscore + 1);
+                        if (!digits.empty() && std::all_of(digits.begin(), digits.end(), [](char ch) { return ch >= '0' && ch <= '9'; }))
+                        {
+                            index = std::stoi(digits);
+                        }
+                    }
+                }
+                rv.index = index;
+                if (rv.route.empty() || rv.index < 0)
+                {
+                    warn(fmt::format("'{}': handrail marker without route / index (name it RAIL_<name>_<index>)", path));
+                }
+                else
+                {
+                    railVertices.push_back(std::move(rv));
+                }
+            }
+            else if (marker == "ladder")
+            {
+                RawLadderVertex lv;
+                lv.path = path;
+                lv.pos = glm::vec3(world[3]);
+                const glm::vec3 rawFront = glm::mat3(world) * glm::vec3(0.0f, 0.0f, 1.0f);
+                const glm::vec3 flatFront(rawFront.x, 0.0f, rawFront.z);
+                lv.frontNormal = glm::length(flatFront) > 1e-6f ? glm::normalize(flatFront) : glm::vec3(0.0f, 0.0f, 1.0f);
+                lv.route = ReadStringAttr(prim, "ranim:route");
+                int index = -1;
+                const bool hasIndex = ReadIntAttr(prim, "ranim:index", index);
+                float tmp = 0.0f;
+                if (ReadFloatAttr(prim, "ranim:radius", tmp) && tmp > 1e-4f) lv.radius = tmp;
+                if (ReadFloatAttr(prim, "ranim:rungSpacing", tmp) && tmp > 0.05f) lv.rungSpacing = tmp;
+                if (ReadFloatAttr(prim, "ranim:width", tmp) && tmp > 0.15f) lv.width = tmp;
+                if (ReadFloatAttr(prim, "ranim:topOffset", tmp) && tmp > 0.10f) lv.topOffset = tmp;
+
+                const size_t lastUnderscore = name.find_last_of('_');
+                if (StartsWith(name, "LADDER_") && lastUnderscore != std::string::npos && lastUnderscore > 7)
+                {
+                    if (lv.route.empty())
+                    {
+                        lv.route = name.substr(7, lastUnderscore - 7);
+                    }
+                    if (!hasIndex)
+                    {
+                        const std::string digits = name.substr(lastUnderscore + 1);
+                        if (!digits.empty() && std::all_of(digits.begin(), digits.end(), [](char ch) { return ch >= '0' && ch <= '9'; }))
+                        {
+                            index = std::stoi(digits);
+                        }
+                    }
+                }
+                lv.index = index;
+                if (lv.route.empty() || lv.index < 0)
+                {
+                    warn(fmt::format("'{}': ladder marker without route / index (name it LADDER_<name>_<index>)", path));
+                }
+                else
+                {
+                    ladderVertices.push_back(std::move(lv));
+                }
+            }
             else if (!marker.empty())
             {
                 warn(fmt::format("'{}': unknown ranim:marker \"{}\"", path, marker));
@@ -858,11 +1017,99 @@ namespace RAnimation
             }
         }
 
-        fmt::print("LevelStatics: '{}' - {} collider(s), {} zone(s), {} marker(s), {} warning(s)\n",
+        // Assemble ordered handrail polylines from RAIL_<route>_<index> markers
+        {
+            std::vector<std::string> railNames;
+            for (const RawRailVertex& rv : railVertices)
+            {
+                if (std::find(railNames.begin(), railNames.end(), rv.route) == railNames.end())
+                {
+                    railNames.push_back(rv.route);
+                }
+            }
+            for (const std::string& rName : railNames)
+            {
+                std::vector<const RawRailVertex*> verts;
+                for (const RawRailVertex& rv : railVertices)
+                {
+                    if (rv.route == rName)
+                    {
+                        verts.push_back(&rv);
+                    }
+                }
+                std::stable_sort(verts.begin(), verts.end(), [](const RawRailVertex* a, const RawRailVertex* b) { return a->index < b->index; });
+                for (size_t i = 0; i + 1 < verts.size(); ++i)
+                {
+                    if (verts[i]->index == verts[i + 1]->index)
+                    {
+                        warn(fmt::format("handrails '{}' and '{}' share route '{}' index {}", verts[i]->path, verts[i + 1]->path, rName, verts[i]->index));
+                    }
+                }
+                if (verts.size() < 2)
+                {
+                    warn(fmt::format("handrail '{}' has fewer than 2 vertices, skipped", rName));
+                    continue;
+                }
+                StaticHandrail rail;
+                rail.name = rName;
+                rail.tubeRadius = verts.front()->radius;
+                rail.points.reserve(verts.size());
+                for (const RawRailVertex* v : verts)
+                {
+                    rail.points.push_back(v->pos);
+                }
+                out.handrails.push_back(std::move(rail));
+            }
+        }
+
+        // Assemble vertical ladders from LADDER_<route>_0/1 markers
+        {
+            std::vector<std::string> ladderNames;
+            for (const RawLadderVertex& lv : ladderVertices)
+            {
+                if (std::find(ladderNames.begin(), ladderNames.end(), lv.route) == ladderNames.end())
+                {
+                    ladderNames.push_back(lv.route);
+                }
+            }
+            for (const std::string& lName : ladderNames)
+            {
+                std::vector<const RawLadderVertex*> verts;
+                for (const RawLadderVertex& lv : ladderVertices)
+                {
+                    if (lv.route == lName)
+                    {
+                        verts.push_back(&lv);
+                    }
+                }
+                std::stable_sort(verts.begin(), verts.end(), [](const RawLadderVertex* a, const RawLadderVertex* b) { return a->index < b->index; });
+                if (verts.size() < 2)
+                {
+                    warn(fmt::format("ladder '{}' has fewer than 2 endpoints, skipped", lName));
+                    continue;
+                }
+                StaticLadder lad;
+                lad.name = lName;
+                const RawLadderVertex* bot = (verts.front()->pos.y <= verts.back()->pos.y) ? verts.front() : verts.back();
+                const RawLadderVertex* top = (verts.front()->pos.y <= verts.back()->pos.y) ? verts.back() : verts.front();
+                lad.bottomCenter = bot->pos;
+                lad.topCenter = top->pos;
+                lad.frontNormal = bot->frontNormal;
+                lad.rungRadius = bot->radius;
+                lad.rungSpacing = bot->rungSpacing;
+                lad.width = bot->width;
+                lad.topLandingDepth = bot->topOffset;
+                out.ladders.push_back(std::move(lad));
+            }
+        }
+
+        fmt::print("LevelStatics: '{}' - {} collider(s), {} zone(s), {} marker(s), {} handrail(s), {} ladder(s), {} warning(s)\n",
                    staticLayerPath,
                    out.colliders.size(),
                    out.zones.size(),
                    out.markers.size(),
+                   out.handrails.size(),
+                   out.ladders.size(),
                    out.warnings.size());
         return true;
     }

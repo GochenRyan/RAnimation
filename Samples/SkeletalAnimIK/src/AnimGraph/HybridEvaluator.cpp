@@ -147,11 +147,13 @@ namespace RAnimation
                             normalModel = glm::normalize(nm);
                         }
                     }
-                    const float maxTiltRad = settings != nullptr
-                                                     ? glm::radians(std::max(settings->maxFootPitchDeg, settings->maxFootRollDeg))
-                                                     : 0.61f;
-                    cmd.groundNormalModelAndMaxTilt = glm::vec4(normalModel, maxTiltRad);
+                    const float maxPitchRad = settings != nullptr ? glm::radians(settings->maxFootPitchDeg) : 0.61f;
+                    const float maxRollRad = settings != nullptr ? glm::radians(settings->maxFootRollDeg) : 0.349f;
+                    const float liftThresh = settings != nullptr ? settings->footLiftThreshold : 0.14f;
+                    cmd.groundNormalModelAndMaxPitch = glm::vec4(normalModel, maxPitchRad);
                     cmd.footUpLocalAndFootHeight = glm::vec4(rig.Metrics().footUpAxis, rig.Metrics().footHeightOffset);
+                    cmd.footFwdLocalAndMaxRoll = glm::vec4(rig.Metrics().footForwardAxis, maxRollRad);
+                    cmd.liftThresholdAndPad = glm::vec4(liftThresh, 0.0f, 0.0f, 0.0f);
 
                     IKSolverTelemetry tel;
                     tel.chainName = chain->name;

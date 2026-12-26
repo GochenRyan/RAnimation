@@ -58,6 +58,7 @@ namespace RAnimation
             bool showShapes = false;           // sub-shape wireframes (white; red when the shape has a manifold) + penetration vectors
             bool showRootCapsules = false;     // root capsule wireframes for B-tier (cyan; red on contact)
             bool showTerrainTriangles = true;  // contacted / raycast-hit terrain triangles (blue = ground, red = wall)
+            bool showStairRamps = false;       // MoveOnly invisible stair ramp boxes (cyan-green wireframe)
             int terrainLodIndex = 0;           // index into AvailableTerrainLods() (0 = LOD0, default original mesh)
             float maxSlopeAngleDeg = 45.0f;    // max walkable slope angle in degrees (ground vs wall threshold)
             float maxStepHeight = 0.35f;       // max stair/step height in metres the character can step up
@@ -91,17 +92,45 @@ namespace RAnimation
         // ---- behaviour support (§7.2, §7.3) ----
         // Static level colliders -> static boxes; rebuilt only when the layers change.
         void SyncStatics(const ModelAndInstanceData& scene);
+        // Dynamic obstacle boxes (e.g. articulated hinged DoorLeaf) updated in-place in Jolt.
+        void SyncDynamicObstacles(std::span<const StaticBoxDesc> boxes);
         // Merged Begin / End events of the last Step (after Resolve); valid until the next Step, i.e. the
         // perception stage of the next frame reads them (one frame late on purpose).
         std::span<const ContactEvent> ContactEvents() const { return mEvents; }
         // Line of sight: true when a static body lies on the segment.
         bool LineBlocked(const glm::vec3& from, const glm::vec3& to) const { return mWorld.RayCastStatic(from, to); }
-        // Top-down terrain raycast; optionally records the hit triangle into this frame's debug draw list.
-        bool RayCastTerrain(const glm::vec3& from, const glm::vec3& to, TerrainRayHit& outHit, bool recordForDebug = true);
+        // Top-down terrain raycast; includeRamps=false for Foot IK/camera, true for character movement.
+        bool RayCastTerrain(const glm::vec3& from,
+                            const glm::vec3& to,
+                            TerrainRayHit& outHit,
+                            bool recordForDebug = true,
+                            bool includeRamps = false);
+        // Front-face sphere sweep against static terrain (used by MidFootSphereCast Foot IK probe).
+        bool SphereCastTerrain(const glm::vec3& from,
+                               const glm::vec3& to,
+                               float radius,
+                               TerrainRayHit& outHit,
+                               bool includeRamps = false) const;
+        // Center raycast with 0.10 m foot-support sphere confirmation for character locomotion ground probing.
+        bool QueryGroundSupport(const glm::vec3& from,
+                                const glm::vec3& to,
+                                TerrainRayHit& outHit,
+                                bool recordForDebug = true,
+                                bool includeRamps = true);
+        // Solid character capsule horizontal sweep with Collide-and-Slide and grounded Step-Up.
+        void CapsuleSweepMove(const glm::vec3& startFootPos,
+                              const glm::vec3& desiredDeltaXZ,
+                              float radius,
+                              float totalHeight,
+                              float maxStepHeight,
+                              float maxSlopeAngleDeg,
+                              bool grounded,
+                              CapsuleSweepResult& out) const;
         void ClearRayTerrainHits() { mRayTerrainTris.clear(); }
 
         uint32_t StaticBodyCount() const { return mWorld.StaticCount(); }
         uint32_t StaticMeshCount() const { return mWorld.StaticMeshCount(); }
+        uint32_t StaticRampCount() const { return static_cast<uint32_t>(mStaticRamps.size()); }
         uint32_t StaticTriangleCount() const { return mWorld.StaticTriangleCount(); }
         double LastStaticBuildMs() const { return mWorld.LastStaticBuildMs(); }
         bool HasTerrainMeshes() const { return mWorld.StaticMeshCount() > 0; }
@@ -167,6 +196,7 @@ namespace RAnimation
         std::vector<ContactEvent> mEvents;
         std::vector<ContactEvent> mPendingEvents; // Ends from body removals, delivered with the next Step
         std::vector<StaticColliderTag> mStaticTags; // by static index
+        std::vector<StaticBoxDesc> mStaticRamps;    // MoveOnly stair ramp boxes for debug wireframe rendering
         std::string mStaticsSignature;
         std::string mLodPathsSignature;
         std::vector<std::string> mAvailableLods;

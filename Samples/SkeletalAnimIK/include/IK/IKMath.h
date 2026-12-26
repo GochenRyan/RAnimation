@@ -43,6 +43,14 @@ namespace RAnimation
     // Shortest-arc rotation taking unit vector `from` to `to` (handles anti-parallel safely).
     glm::quat RotationBetweenVectors(const glm::vec3& from, const glm::vec3& to);
 
+    // Elliptical split Pitch/Roll foot-slope tilt clamp around lateral (r = f x u) and forward (f) axes.
+    glm::quat ComputeClampedFootTilt(const glm::vec3& curFootUp,
+                                     const glm::vec3& curFootFwd,
+                                     const glm::vec3& targetNormal,
+                                     float maxPitchRad,
+                                     float maxRollRad,
+                                     bool& outHitLimit);
+
     // Exponential half-life temporal smoothers (Layer 0.3).
     float DampFloat(float current, float target, float halfLifeSec, float dt, float maxSpeed = 0.0f);
     glm::vec3 DampVec3(const glm::vec3& current, const glm::vec3& target, float halfLifeSec, float dt, float maxSpeed = 0.0f);
@@ -50,6 +58,24 @@ namespace RAnimation
 
     // Applies all procedural Twist drivers (distal +ratio and proximal -ratio) to Pose in place.
     void ApplyProceduralTwist(const Model& model, const IKRigAsset& rig, Pose& pose, float weight = 1.0f);
+
+    // Runtime left/right pose mirroring across canonical YZ symmetry plane (X -> -X), invariant to bone bind rolls (Decision 2A).
+    void ApplyPoseMirrorX(const Model& model, Pose& inoutPose, float alpha);
+
+    // Resolves a BoneYawAligned or BoneLocal IKTarget into World space using the current pre-IK pose (Decision 3B).
+    IKTarget ResolveIKTargetToWorld(const Model& model,
+                                    const IKRigAsset& rig,
+                                    const Pose& pose,
+                                    const IKTargetContext& ctx,
+                                    const IKTarget& target);
+
+    // Smoothly opens all finger descendants of hand_l/hand_r toward flat bind-pose palm (+ thumb flattening)
+    // so both left and right hands rest flush on flat walls during Wall Brace & Shimmy (zero new anim assets).
+    void ApplyOpenPalmFingers(const Model& model,
+                              const IKRigAsset& rig,
+                              bool isRightHand,
+                              float alpha,
+                              Pose& inoutPose);
 
     // Evaluates a GpuIKInstanceWork record identically on the CPU (used by RendererVerify --verify, Decision 6A).
     void EvaluateGpuIKWorkCpuMirror(const std::vector<int32_t>& parentIndices,

@@ -436,6 +436,35 @@ def Xform "Scene"
             // are alive (Editor's destructor would run the discard callbacks after them).
             editor.ReleaseAllGpuResources();
         }
+
+        void TestCameraRigRoundTrip(const std::filesystem::path& dir)
+        {
+            fmt::print("\n-- level camera rig round-trip (ThirdPerson action & spring-arm fields) --\n");
+            ModelAndInstanceData emptyData;
+            CameraRig srcRig;
+            srcRig.active = static_cast<int>(CameraType::ThirdPerson);
+            srcRig.thirdPerson.distance = 6.25f;
+            srcRig.thirdPerson.pivotHeight = 1.68f;
+            srcRig.thirdPerson.zoomDamping = 14.5f;
+            srcRig.thirdPerson.controlMode = ThirdPersonControlMode::CharacterLocal;
+            srcRig.thirdPerson.characterTurnRateDeg = 720.0f;
+            srcRig.thirdPerson.springArmCollision = false;
+            srcRig.thirdPerson.springArmMargin = 0.32f;
+
+            const std::string outPath = (dir / "camera_roundtrip.level.usda").generic_string();
+            Check(ExportSceneToUsd(emptyData, srcRig, outPath), "ExportSceneToUsd writes ThirdPerson rig");
+
+            ImportedScene imported;
+            Check(ImportSceneFromUsd(outPath, imported), "ImportSceneFromUsd reads ThirdPerson rig back");
+            const ThirdPersonCamera& tp = imported.camera.thirdPerson;
+            Check(imported.camera.ActiveType() == CameraType::ThirdPerson, "active camera slot preserved");
+            Check(std::fabs(tp.pivotHeight - 1.68f) < 1e-4f, "pivotHeight round-trips");
+            Check(std::fabs(tp.zoomDamping - 14.5f) < 1e-4f, "zoomDamping round-trips");
+            Check(tp.controlMode == ThirdPersonControlMode::CharacterLocal, "controlMode round-trips");
+            Check(std::fabs(tp.characterTurnRateDeg - 720.0f) < 1e-4f, "characterTurnRateDeg round-trips");
+            Check(tp.springArmCollision == false, "springArmCollision round-trips");
+            Check(std::fabs(tp.springArmMargin - 0.32f) < 1e-4f, "springArmMargin round-trips");
+        }
     } // namespace
 
     int RunLevelSelfTests()
@@ -458,6 +487,7 @@ def Xform "Scene"
         ImportedScene scene;
         TestLevelImport(dir, scene);
         TestEntityIds(scene);
+        TestCameraRigRoundTrip(dir);
 
         fmt::print("\nLevel result: {}/{} passed\n", gChecks - gFails, gChecks);
         return gFails;

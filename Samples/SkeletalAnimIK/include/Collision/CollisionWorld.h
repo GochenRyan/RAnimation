@@ -14,12 +14,13 @@
 
 namespace RAnimation
 {
-    // A static level box (§7.2): EMotionType::Static on the STATIC object layer (NON_MOVING broad phase).
+    // A static level box (§7.2): EMotionType::Static on the STATIC (or STATIC_RAMP) object layer.
     struct StaticBoxDesc
     {
         glm::vec3 center = glm::vec3(0.0f);
         glm::quat rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
         glm::vec3 halfExtents = glm::vec3(0.5f);
+        bool isRamp = false; // MoveOnly invisible stair ramp: capsule sweep & movement ray hit it; Foot IK / camera / LOS ignore it
     };
 
     // A static triangle mesh built into Jolt's BVH (MeshShape) on the STATIC object layer.
@@ -46,7 +47,16 @@ namespace RAnimation
         bool isGround = true;
     };
 
-    // Detailed result of a top-down raycast against static terrain geometry.
+    // Result of a solid capsule horizontal sweep + Collide-and-Slide + Step-Up query against static geometry.
+    struct CapsuleSweepResult
+    {
+        glm::vec3 endFootPos = glm::vec3(0.0f);
+        bool hitWall = false;
+        glm::vec3 wallNormal = glm::vec3(0.0f); // horizontal unit normal pointing away from the blocking wall
+        bool steppedUp = false;
+    };
+
+    // Detailed result of a top-down raycast or sphere-cast against static terrain geometry.
     struct TerrainRayHit
     {
         bool hit = false;
@@ -153,6 +163,9 @@ namespace RAnimation
         bool SetStaticBoxes(std::span<const StaticBoxDesc> boxes, std::string& outError);
         // Static level boxes + static triangle meshes (Jolt MeshShape BVH). Replaces all previous static bodies.
         bool SetStaticScene(std::span<const StaticBoxDesc> boxes, std::span<const StaticMeshDesc> meshes, std::string& outError);
+        // Lightweight dynamic obstacle boxes (e.g. hinged DoorLeaf) updated in-place on kLayerStatic without rebuilding static meshes.
+        void SyncDynamicObstacles(std::span<const StaticBoxDesc> boxes);
+        uint32_t DynamicObstacleCount() const;
         uint32_t StaticCount() const;
         uint32_t StaticMeshCount() const;
         uint32_t StaticTriangleCount() const;
@@ -160,10 +173,27 @@ namespace RAnimation
         // Contact records since the last call (Added / Persisted / Removed, all layers), in callback order per
         // thread. Call after Step on the main thread.
         std::vector<RawContactEvent> TakeContactEvents();
-        // First static body hit by the segment (STATIC layer only), as a fraction of from -> to.
+        // First static body hit by the segment (STATIC terrain/obstacle layer only, ignores invisible StairRamps).
         bool RayCastStatic(const glm::vec3& from, const glm::vec3& to, float* outFraction = nullptr) const;
-        // Detailed front-face raycast against static geometry (for top-down ground snapping & triangle debug draw).
-        bool RayCastTerrain(const glm::vec3& from, const glm::vec3& to, TerrainRayHit& outHit) const;
+        // Detailed front-face raycast against static geometry. includeRamps=false for Foot IK/camera; true for movement.
+        bool RayCastTerrain(const glm::vec3& from, const glm::vec3& to, TerrainRayHit& outHit, bool includeRamps = false) const;
+        // Front-face sphere sweep against static geometry (used by MidFootSphereCast Foot IK probe).
+        bool SphereCastTerrain(const glm::vec3& from, const glm::vec3& to, float radius, TerrainRayHit& outHit, bool includeRamps = false) const;
+        // Center raycast with 0.10 m foot-support sphere confirmation on narrow bevel/seam facets (shared by movement & tests).
+        bool QueryGroundSupport(const glm::vec3& from,
+                                const glm::vec3& to,
+                                float maxSlopeAngleDeg,
+                                TerrainRayHit& outHit,
+                                bool includeRamps = true) const;
+        // Solid character capsule horizontal sweep with Collide-and-Slide and grounded Step-Up against static terrain + ramps.
+        void CapsuleSweepMove(const glm::vec3& startFootPos,
+                              const glm::vec3& desiredDeltaXZ,
+                              float radius,
+                              float totalHeight,
+                              float maxStepHeight,
+                              float maxSlopeAngleDeg,
+                              bool grounded,
+                              CapsuleSweepResult& out) const;
 
         void SetTerrainParams(const TerrainCollisionParams& params);
         const TerrainCollisionParams& TerrainParams() const;

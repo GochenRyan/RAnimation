@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <Agent/AgentIntent.h>
+#include <Agent/ICharacterInteractionBridge.h>
 #include <Agent/IDecisionMaker.h>
 #include <Agent/Perception.h>
 #include <Agent/PlayerBrain.h>
@@ -84,8 +85,8 @@ namespace RAnimation
         BlackboardStore* globalBlackboard = nullptr;
         // Optional top-down terrain query (set per frame by Application when terrain MeshShapes are active).
         TerrainQuery terrainQuery;
-        // Optional hook returning true when an external system (e.g. IKInteractionSystem RM/Warp) owns the instance root.
-        std::function<bool(const ModelInstance&)> isExternalRootControlled;
+        // Narrow bridge to IKInteractionSystem (root ownership, heavy box carry mode, jump-to-drop & contextual vault).
+        ICharacterInteractionBridge* interactionBridge = nullptr;
 
         // Creates the controller (needs a character profile for the model) and installs brain.
         Agent* AddAgent(const std::shared_ptr<ModelInstance>& instance, std::unique_ptr<IDecisionMaker> brain, std::string& outError);

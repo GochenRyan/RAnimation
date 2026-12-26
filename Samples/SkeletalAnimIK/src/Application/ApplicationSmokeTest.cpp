@@ -38,6 +38,7 @@ bool Application::ApplySmokeTestOptions(const SmokeTestOptions& options)
         }
         renderData.rdCameraRig = imported.camera;
         const SceneEditor::ImportResult result = mSceneEditor.ImportScene(imported);
+        mCurrentScenePath = options.scenePath;
         fmt::print("smoke: imported {} instance(s), {} static layer(s) from '{}' (entity ids: {} new, {} reassigned; {} asset(s) failed)\n",
                    result.instances,
                    result.staticLayers,
@@ -312,6 +313,11 @@ bool Application::ApplySmokeTestOptions(const SmokeTestOptions& options)
         }
         fmt::print("smoke: character controller attached (definition: {}), scripted input, dt {:.4f} s, {} frames\n",
                    agent->controller->DefinitionSource(), mFixedDeltaTime, mFrameLimit);
+    }
+
+    if (!setupCliReplay(options))
+    {
+        return false;
     }
     return true;
 }

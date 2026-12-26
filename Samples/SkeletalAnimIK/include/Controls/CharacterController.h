@@ -47,6 +47,8 @@ namespace RAnimation
     class BlendSpace2D;
     class BlendSpace1D;
     class LayeredBlend;
+    class AdditiveBlend;
+    class ClipPlayer;
     class AnimSlot;
 
     // CharacterInput and MotionState: Agent/CharacterSignals.h (shared with the intent / decision layers).
@@ -79,6 +81,8 @@ namespace RAnimation
         std::string locoSelect = "stand"; // CrossfadeSelect input name
         bool locoRestart = false;         // rewind the branch when switching (one-shot clips)
         float moveSpeed = 0.0f;           // m/s the state wants to move at (0 = stand still)
+        bool allowBraking = false;        // Sprint states allow smooth deceleration glide when WASD is released
+        bool landAdditiveTrigger = false; // Decision 6A: one-shot trigger for moving JumpLand additive cushion
         float upperBodyAlphaTarget = 0.0f;
         std::vector<SlotRequest> slotRequests; // consumed (cleared) by ApplyVisuals
         std::string currentMontage[2];    // [0] UpperBody, [1] FullBody: what the busy states hold
@@ -106,7 +110,7 @@ namespace RAnimation
         std::map<std::string, std::shared_ptr<CharacterProfile>> profileCache; // by path
     };
 
-    // Top-down terrain raycast contract injected by CharacterSystem so Controls/ stays decoupled from Collision/.
+    // Top-down terrain raycast & solid capsule sweep contract injected by CharacterSystem so Controls/ stays decoupled from Collision/.
     struct TerrainProbeResult
     {
         bool hit = false;
@@ -114,11 +118,29 @@ namespace RAnimation
         glm::vec3 normal = glm::vec3(0.0f, 1.0f, 0.0f);
     };
 
+    struct TerrainCapsuleSweepResult
+    {
+        glm::vec3 endFootPos = glm::vec3(0.0f);
+        bool hitWall = false;
+        glm::vec3 wallNormal = glm::vec3(0.0f);
+        bool steppedUp = false;
+    };
+
     struct TerrainQuery
     {
         std::function<TerrainProbeResult(const glm::vec3& from, const glm::vec3& to)> raycast;
+        std::function<TerrainCapsuleSweepResult(const glm::vec3& startFootPos,
+                                                const glm::vec3& desiredDeltaXZ,
+                                                float radius,
+                                                float totalHeight,
+                                                float maxStepHeight,
+                                                float maxSlopeAngleDeg,
+                                                bool grounded)>
+                capsuleSweep;
         float maxSlopeAngleDeg = 45.0f;
         float maxStepHeight = 0.35f;
+        float capsuleRadius = 0.30f;
+        float capsuleHeight = 1.75f;
         bool previewOnly = false; // Edit mode: cast probe for debug draw without altering character position
     };
 
@@ -132,6 +154,7 @@ namespace RAnimation
         AnimParams* anim = nullptr;
         // Ids resolved once (CharacterController::BindStateData) so guards never look states up by name.
         StateId airborneState = kInvalidStateId;
+        StateId jumpLandState = kInvalidStateId;
         StateId deadState = kInvalidStateId;
     };
 
@@ -142,6 +165,7 @@ namespace RAnimation
         static constexpr const char* kLocoSelectNodeName = "LocoSelect";
         static constexpr const char* kStandNodeName = "Stand";
         static constexpr const char* kCrouchNodeName = "Crouch";
+        static constexpr const char* kCarryNodeName = "Carry";
         static constexpr const char* kAimNodeName = "Aim";
         static constexpr const char* kUpperBodyLayerNodeName = "UpperBodyLayer";
         static constexpr const char* kUpperBodySlot = "UpperBody";
@@ -170,6 +194,11 @@ namespace RAnimation
         void SetInput(const CharacterInput& input);
         void SetExternalRootControl(bool enabled) { mExternalRootControl = enabled; }
         bool IsExternalRootControlled() const { return mExternalRootControl; }
+        // Decision 2A + 3A: Two-handed carry locomotion constraint (switches LocoSelect to "carry",
+        // caps movement to heavy walk, disables sprint/crouch/weapon, and triggers safe drop on Jump).
+        void SetCarryLocomotionMode(bool active, float maxSpeedMps = 1.45f, bool blockWeapon = true);
+        bool IsCarryLocomotionActive() const { return mCarryLocomotionActive; }
+        bool ConsumeCarryDropOnJumpRequest();
         // Sync gameplay MotionState from ModelInstance (e.g. after TeleportToStation) and optionally clear airborne state.
         void SyncMotionFromInstance(bool clearAirborne = true);
         void Jump();                                     // vertical impulse when grounded (the machine follows)
@@ -217,13 +246,31 @@ namespace RAnimation
             CrossfadeSelect* locoSelect = nullptr;
             BlendSpace2D* stand = nullptr;
             BlendSpace2D* crouch = nullptr;
+            BlendSpace2D* carry = nullptr;
             BlendSpace1D* aim = nullptr;
             LayeredBlend* upperBodyLayer = nullptr;
+            AdditiveBlend* landAdditive = nullptr;
+            ClipPlayer* landAdditiveClip = nullptr;
             AnimSlot* upperBodySlot = nullptr;
             AnimSlot* fullBodySlot = nullptr;
         };
 
         void Move(float deltaTime, const TerrainQuery* terrain);
+        void HoldPreviousGround(const TerrainQuery& terrain,
+                                const glm::vec3& prevPos,
+                                float stepUp,
+                                float stepDown,
+                                float minGroundNormalY,
+                                glm::vec3& candidatePos);
+        void ResolveGroundedSteepSlope(float deltaTime,
+                                       const TerrainQuery& terrain,
+                                       const glm::vec3& prevPos,
+                                       const TerrainProbeResult& hit,
+                                       float stepUp,
+                                       float stepDown,
+                                       float minGroundNormalY,
+                                       float maxAllowedY,
+                                       glm::vec3& candidatePos);
         void ReadFeedback(ModelAndInstanceData& scene);
         void ApplyVisuals(ModelAndInstanceData& scene);
         GraphNodes* ResolveNodes(ModelAndInstanceData& scene);
@@ -250,9 +297,18 @@ namespace RAnimation
         float mEasedSpeed = 0.0f;
         float mEasedDirectionDeg = 0.0f;
         float mEasedAlpha = 0.0f;
+        float mLandAdditiveTimer = 0.0f; // >0 while moving-land Additive cushion envelope is active (Decision 6A)
+        bool mPendingLandAdditive = false; // defers LandAdditive until JumpLand exits to Stand (prevents double squat)
+        bool mWantMirroredIdle = false;  // latched from leading foot while moving (Decision 2A)
+        float mIdleMirrorAlpha = 0.0f;   // smoothed [0..1] runtime Idle pose mirror blend (A-tier only)
         std::string mAppliedLocoSelect;
         float mLastDeltaTime = 0.0f;
+        glm::vec3 mHorizontalVelocity = glm::vec3(0.0f); // preserved across Jump / SprintExit braking
         bool mExternalRootControl = false;
+        bool mCarryLocomotionActive = false;
+        float mCarryMaxSpeedMps = 1.45f;
+        bool mCarryBlockWeapon = true;
+        bool mPendingCarryDropOnJump = false;
         std::deque<std::string> mLog;
         std::deque<std::string> mNotifies;
     };

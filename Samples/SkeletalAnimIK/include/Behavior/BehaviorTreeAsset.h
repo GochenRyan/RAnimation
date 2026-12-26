@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -126,8 +127,17 @@ namespace RAnimation
     // Structure + parameters + keys, independent of editor positions and doc text.
     uint64_t ComputeContentHash(const TreeDesc& desc);
 
+    // Returns true if any two nodes overlap or come closer than (minGapX, minGapY).
+    bool HasOverlappingTreeNodes(const TreeDesc& desc,
+                                 const std::map<uint32_t, glm::vec2>* measuredSizes = nullptr,
+                                 float minGapX = 20.0f,
+                                 float minGapY = 20.0f);
+
     // Tidy top-down layout from the root (leaves spread on x in child order, parents centred above their
     // children); nodes not reachable from the root are stacked on the right. Child order is preserved, so a
-    // later sort by x keeps it.
-    void AutoLayoutTree(TreeDesc& desc, float spacingX = 320.0f, float spacingY = 170.0f);
+    // later sort by x keeps it. When measuredSizes is supplied, exact rendered node boxes prevent all overlap.
+    void AutoLayoutTree(TreeDesc& desc,
+                        float spacingX = 320.0f,
+                        float spacingY = 170.0f,
+                        const std::map<uint32_t, glm::vec2>* measuredSizes = nullptr);
 } // namespace RAnimation

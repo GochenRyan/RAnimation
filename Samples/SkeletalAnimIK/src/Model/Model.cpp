@@ -435,6 +435,27 @@ void Model::Draw(RRenderData& renderData)
     }
 }
 
+void Model::DrawGeometryOnly(RRenderData& renderData, uint32_t instanceCount, uint32_t baseInstance) const
+{
+    if (instanceCount == 0)
+    {
+        return;
+    }
+    nri::CommandBuffer& commandBuffer = *renderData.GetCurrentQueueFrame().commandBuffer;
+    for (unsigned int i = 0; i < mModelMeshes.size(); ++i)
+    {
+        const RMesh& mesh = mModelMeshes.at(i);
+        nri::VertexBufferDesc vertexBufferDesc = {};
+        vertexBufferDesc.buffer = mVertexBuffers.at(i);
+        vertexBufferDesc.offset = 0;
+        vertexBufferDesc.stride = sizeof(RVertex);
+        renderData.NRI.CmdSetVertexBuffers(commandBuffer, 0, &vertexBufferDesc, 1);
+        renderData.NRI.CmdSetIndexBuffer(commandBuffer, *mIndexBuffers.at(i), 0, nri::IndexType::UINT32);
+        renderData.NRI.CmdDrawIndexed(
+                commandBuffer, {static_cast<uint32_t>(mesh.indices.size()), instanceCount, 0, 0, baseInstance});
+    }
+}
+
 void Model::DrawInstanced(RRenderData& renderData, uint32_t instanceCount)
 {
     nri::CommandBuffer& commandBuffer = *renderData.GetCurrentQueueFrame().commandBuffer;

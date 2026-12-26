@@ -11,6 +11,7 @@
 #include <AnimGraph/TierPolicy.h>
 #include <Model/LevelStatics.h>
 #include <Tools/DebugLines.h>
+#include <Tools/GhostReplayTypes.h>
 
 // forward declaration
 namespace RAnimation
@@ -59,6 +60,19 @@ struct ModelAndInstanceData
 
     /* debug lines for this frame (CollisionSystem::BuildDebugLines + level statics), drawn by GizmoDrawPass */
     RAnimation::DebugLineList miDebugLines{};
+    /* X-Ray debug lines rendered without depth test (3D skeleton, hovered bone axes, Swing/Twist limits) */
+    RAnimation::DebugLineList miXRayDebugLines{};
+    /* Multi-frame character ghosting / A-B overlay poses rendered by GhostDrawPass */
+    RAnimation::GhostRenderList miGhostRenderList{};
+
+    /* Viewport mesh shading mode for inspecting mesh intersections (F6 hotkey / UI selector) */
+    enum class WireframeMode : uint8_t
+    {
+        Solid = 0,
+        Wireframe = 1,
+        SolidPlusWireframe = 2,
+    };
+    WireframeMode miWireframeMode = WireframeMode::Solid;
 
     /* DCC-authored static sublayers of the imported level (colliders, zones, markers, display model). The
        scene exporter writes them back as subLayers and skips the instances showing their display models. */

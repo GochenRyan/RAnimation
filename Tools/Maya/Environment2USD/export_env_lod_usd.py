@@ -23,17 +23,21 @@ Usage (run with a Python that has OpenUSD `pxr`; it invokes `mayapy.exe` for the
 from __future__ import annotations
 
 import argparse
+import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
 
 DEFAULT_MAYAPY = r"D:/Autodesk/Maya2026/bin/mayapy.exe"
 CAMERA_ASSEMBLIES = {"persp", "top", "front", "side"}
 SKIP_ASSEMBLIES = {"Presentation"}
+COLLIDER_ASSEMBLIES = {"Colliders"}
+MARKER_ASSEMBLIES = {"IKMarkers", "Markers"}
 LOD_GROUP_RE = re.compile(r"^LOD(\d+)$")
 
 
@@ -86,12 +90,20 @@ def _run_maya_worker(ma_path: str, out_dir: str, asset_name: str) -> None:
                 print(f"[maya] copied texture {candidate.name} -> {dst}")
             cmds.setAttr(f"{file_node}.fileTextureName", copied_textures[basename], type="string")
 
-        # 2. Classify top-level assemblies into LOD0 vs LOD1/LOD2/...
+        # 2. Classify top-level assemblies into LOD0 vs LOD1/LOD2/... vs Colliders vs Markers (never in display LODs)
         assemblies = cmds.ls(assemblies=True) or []
         lod0_roots: List[str] = []
         extra_lods: List[Tuple[int, str]] = []
+        collider_roots: List[str] = []
+        marker_roots: List[str] = []
         for asm in assemblies:
             if asm in CAMERA_ASSEMBLIES or asm in SKIP_ASSEMBLIES:
+                continue
+            if asm in COLLIDER_ASSEMBLIES:
+                collider_roots.append(asm)
+                continue
+            if asm in MARKER_ASSEMBLIES:
+                marker_roots.append(asm)
                 continue
             m = LOD_GROUP_RE.match(asm)
             if m:
@@ -100,6 +112,145 @@ def _run_maya_worker(ma_path: str, out_dir: str, asset_name: str) -> None:
             meshes = cmds.listRelatives(asm, allDescendents=True, type="mesh", noIntermediate=True) or []
             if meshes:
                 lod0_roots.append(asm)
+
+        # Extract collider primitives from Colliders assembly into a sidecar JSON (metres, unit-scale oriented boxes)
+        import maya.api.OpenMaya as om2
+
+        def _world_matrix_to_rotate_xyz_deg(wm: List[float]) -> List[float]:
+            # Normalize rows 0..2 (Maya row-major basis) so non-uniform scale never distorts rotation,
+            # then decompose via MEulerRotation.kXYZ (matches USD UsdGeomXformCommonAPI AddRotateXYZOp
+            # regardless of the Maya node's rotateOrder).
+            rows = []
+            for r in range(3):
+                vec = [wm[r * 4 + c] for c in range(3)]
+                ln = math.sqrt(sum(v * v for v in vec))
+                rows.append([v / ln if ln > 1e-8 else (1.0 if i == r else 0.0) for i, v in enumerate(vec)])
+            rot_m = om2.MMatrix([
+                rows[0][0], rows[0][1], rows[0][2], 0.0,
+                rows[1][0], rows[1][1], rows[1][2], 0.0,
+                rows[2][0], rows[2][1], rows[2][2], 0.0,
+                0.0, 0.0, 0.0, 1.0,
+            ])
+            euler = om2.MTransformationMatrix(rot_m).rotation(asQuaternion=False)
+            euler.reorderIt(om2.MEulerRotation.kXYZ)
+            return [0.0 if abs(math.degrees(a)) < 1e-6 else math.degrees(a) for a in (euler.x, euler.y, euler.z)]
+
+        def _unique_usd_name(full_path: str, used: set, kind_label: str) -> str:
+            parts = [p for p in full_path.split("|") if p]
+            short_name = parts[-1] if parts else "Unnamed"
+            if short_name not in used:
+                used.add(short_name)
+                return short_name
+            cand = f"{parts[-2]}_{short_name}" if len(parts) >= 2 else short_name
+            idx = 2
+            while cand in used:
+                cand = f"{short_name}_{idx}"
+                idx += 1
+            used.add(cand)
+            print(f"[maya] warning: duplicate {kind_label} name '{short_name}' ({full_path}) -> renamed to '{cand}'")
+            return cand
+
+        linear_unit = str(cmds.currentUnit(query=True, linear=True)).lower()
+        unit_to_m = {"mm": 0.001, "cm": 0.01, "m": 1.0, "in": 0.0254, "ft": 0.3048}.get(linear_unit, 0.01)
+        extracted_colliders: List[Dict[str, Any]] = []
+        used_collider_names: set = set()
+        for col_root in collider_roots:
+            children = list(reversed(cmds.listRelatives(col_root, allDescendents=True, type="transform", fullPath=True) or []))
+            for node in children:
+                shapes = cmds.listRelatives(node, shapes=True, type="mesh", noIntermediate=True, fullPath=True) or []
+                if not shapes:
+                    continue
+                short_name = _unique_usd_name(node, used_collider_names, "collider")
+                col_type = cmds.getAttr(f"{node}.ranim_collider") if cmds.attributeQuery("ranim_collider", node=node, exists=True) else "box"
+                col_tag = cmds.getAttr(f"{node}.ranim_collisionTag") if cmds.attributeQuery("ranim_collisionTag", node=node, exists=True) else "obstacle"
+                no_decim = bool(cmds.getAttr(f"{node}.ranim_noDecimate")) if cmds.attributeQuery("ranim_noDecimate", node=node, exists=True) else True
+                # Local mesh bounding box in shape object space -> multiply by world scale, then bake into unit-scale box
+                bb_min = cmds.getAttr(f"{shapes[0]}.boundingBoxMin")[0]
+                bb_max = cmds.getAttr(f"{shapes[0]}.boundingBoxMax")[0]
+                local_center = [(bb_min[i] + bb_max[i]) * 0.5 for i in range(3)]
+                local_half = [(bb_max[i] - bb_min[i]) * 0.5 for i in range(3)]
+                wm = cmds.xform(node, query=True, worldSpace=True, matrix=True)
+                # Row-major 4x4 in Maya: rows 0..2 are X/Y/Z basis, row 3 is translation
+                axes = [[wm[r * 4 + c] for c in range(3)] for r in range(3)]
+                scales = [math.sqrt(sum(v * v for v in a)) for a in axes]
+                half_m = [local_half[i] * scales[i] * unit_to_m for i in range(3)]
+                # World center = local_center * wm
+                wc_cm = [
+                    local_center[0] * wm[0] + local_center[1] * wm[4] + local_center[2] * wm[8] + wm[12],
+                    local_center[0] * wm[1] + local_center[1] * wm[5] + local_center[2] * wm[9] + wm[13],
+                    local_center[0] * wm[2] + local_center[1] * wm[6] + local_center[2] * wm[10] + wm[14],
+                ]
+                wc_m = [v * unit_to_m for v in wc_cm]
+                rot_xyz = _world_matrix_to_rotate_xyz_deg(wm)
+                extracted_colliders.append({
+                    "name": short_name,
+                    "collider": str(col_type),
+                    "collisionTag": str(col_tag),
+                    "noDecimate": no_decim,
+                    "center": wc_m,
+                    "rotateXYZ": [float(rot_xyz[0]), float(rot_xyz[1]), float(rot_xyz[2])],
+                    "halfExtents": half_m,
+                })
+                print(f"[maya] extracted collider '{short_name}' tag='{col_tag}' half={[round(v, 4) for v in half_m]} center={[round(v, 4) for v in wc_m]}")
+
+        extracted_colliders.sort(key=lambda item: item["name"])
+        col_json_path = lod_dir / f"{asset_name}_colliders.json"
+        if extracted_colliders:
+            col_json_path.write_text(json.dumps(extracted_colliders, indent=2), encoding="utf-8")
+        elif col_json_path.exists():
+            col_json_path.unlink()
+
+        # Extract IKMarkers / Markers authored as Maya objects (Locators/Transforms, including nested sub-groups) into sidecar JSON (metres)
+        extracted_markers: Dict[str, List[Dict[str, Any]]] = {}
+        marker_attrs = ("ranim_ikStation", "ranim_marker", "ranim_radius", "ranim_route", "ranim_index",
+                        "ranim_rungSpacing", "ranim_width", "ranim_topOffset")
+        for m_root in marker_roots:
+            scope_list: List[Dict[str, Any]] = []
+            used_marker_names: set = set()
+            descendants = list(reversed(cmds.listRelatives(m_root, allDescendents=True, type="transform", fullPath=True) or []))
+            for node in descendants:
+                loc_shapes = cmds.listRelatives(node, shapes=True, type="locator", noIntermediate=True, fullPath=True) or []
+                has_marker_attr = any(cmds.attributeQuery(a, node=node, exists=True) for a in marker_attrs)
+                child_xforms = cmds.listRelatives(node, children=True, type="transform", fullPath=True) or []
+                # Skip intermediate organizational groups that have child transforms and neither locator shape nor marker attrs
+                if child_xforms and not loc_shapes and not has_marker_attr:
+                    continue
+                short_name = _unique_usd_name(node, used_marker_names, f"marker({m_root})")
+                wm = cmds.xform(node, query=True, worldSpace=True, matrix=True)
+                pos_cm = [wm[12], wm[13], wm[14]]
+                rot_deg = _world_matrix_to_rotate_xyz_deg(wm)
+                entry: Dict[str, Any] = {
+                    "name": short_name,
+                    "translate": [float(v) * unit_to_m for v in pos_cm],
+                    "rotateXYZ": [float(v) for v in rot_deg],
+                }
+                if cmds.attributeQuery("ranim_ikStation", node=node, exists=True):
+                    entry["ikStation"] = str(cmds.getAttr(f"{node}.ranim_ikStation") or "")
+                if cmds.attributeQuery("ranim_marker", node=node, exists=True):
+                    entry["marker"] = str(cmds.getAttr(f"{node}.ranim_marker") or "")
+                if cmds.attributeQuery("ranim_radius", node=node, exists=True):
+                    entry["radius"] = float(cmds.getAttr(f"{node}.ranim_radius"))
+                if cmds.attributeQuery("ranim_route", node=node, exists=True):
+                    entry["route"] = str(cmds.getAttr(f"{node}.ranim_route") or "")
+                if cmds.attributeQuery("ranim_index", node=node, exists=True):
+                    entry["index"] = int(cmds.getAttr(f"{node}.ranim_index"))
+                if cmds.attributeQuery("ranim_rungSpacing", node=node, exists=True):
+                    entry["rungSpacing"] = float(cmds.getAttr(f"{node}.ranim_rungSpacing"))
+                if cmds.attributeQuery("ranim_width", node=node, exists=True):
+                    entry["width"] = float(cmds.getAttr(f"{node}.ranim_width"))
+                if cmds.attributeQuery("ranim_topOffset", node=node, exists=True):
+                    entry["topOffset"] = float(cmds.getAttr(f"{node}.ranim_topOffset"))
+                scope_list.append(entry)
+            if scope_list:
+                scope_list.sort(key=lambda item: item["name"])
+                extracted_markers[m_root] = scope_list
+                print(f"[maya] extracted {len(scope_list)} marker(s) from '{m_root}'")
+
+        marker_json_path = lod_dir / f"{asset_name}_markers.json"
+        if extracted_markers:
+            marker_json_path.write_text(json.dumps(extracted_markers, indent=2), encoding="utf-8")
+        elif marker_json_path.exists():
+            marker_json_path.unlink()
 
         extra_lods.sort(key=lambda item: item[0])
         if not lod0_roots:
@@ -453,7 +604,8 @@ def _postprocess_and_assemble(out_dir: str, asset_name: str) -> None:
 
         stage.GetRootLayer().Save()
 
-    # Build the entry wrapper <asset_name>.static.usda using VariantSet("lod") + Payload
+    # Build the entry wrapper <asset_name>.static.usda cleanly from Maya source-of-truth
+    # (IKMarkers / Markers + Colliders outside VariantSet("lod"), plus Payload per LOD).
     entry_path = out_root / f"{asset_name}.static.usda"
     if entry_path.exists():
         entry_path.unlink()
@@ -470,6 +622,81 @@ def _postprocess_and_assemble(out_dir: str, asset_name: str) -> None:
     root_prim = root_xform.GetPrim()
     Usd.ModelAPI(root_prim).SetKind(Kind.Tokens.component)
     stage.SetDefaultPrim(root_prim)
+
+    # Write Maya-authored IKMarkers / Markers scopes outside VariantSet("lod")
+    marker_json_path = lod_dir / f"{asset_name}_markers.json"
+    if marker_json_path.exists():
+        marker_scopes = json.loads(marker_json_path.read_text(encoding="utf-8"))
+        for scope_name, items in marker_scopes.items():
+            UsdGeom.Scope.Define(stage, f"/{asset_name}/{scope_name}")
+            for it in items:
+                xf = UsdGeom.Xform.Define(stage, f"/{asset_name}/{scope_name}/{it['name']}")
+                prim = xf.GetPrim()
+                tx, ty, tz = [float(v) for v in it["translate"]]
+                xf.AddTranslateOp().Set(Gf.Vec3d(tx, ty, tz))
+                rx, ry, rz = [float(v) for v in it.get("rotateXYZ", [0.0, 0.0, 0.0])]
+                if abs(rx) > 1e-4 or abs(ry) > 1e-4 or abs(rz) > 1e-4:
+                    xf.AddRotateXYZOp().Set(Gf.Vec3f(rx, ry, rz))
+                if it.get("ikStation"):
+                    prim.CreateAttribute("ranim:ikStation", Sdf.ValueTypeNames.String, custom=True).Set(it["ikStation"])
+                if it.get("marker"):
+                    prim.CreateAttribute("ranim:marker", Sdf.ValueTypeNames.String, custom=True).Set(it["marker"])
+                if "radius" in it:
+                    prim.CreateAttribute("ranim:radius", Sdf.ValueTypeNames.Float, custom=True).Set(float(it["radius"]))
+                if it.get("route"):
+                    prim.CreateAttribute("ranim:route", Sdf.ValueTypeNames.String, custom=True).Set(it["route"])
+                if "index" in it:
+                    prim.CreateAttribute("ranim:index", Sdf.ValueTypeNames.Int, custom=True).Set(int(it["index"]))
+                if "rungSpacing" in it:
+                    prim.CreateAttribute("ranim:rungSpacing", Sdf.ValueTypeNames.Float, custom=True).Set(float(it["rungSpacing"]))
+                if "width" in it:
+                    prim.CreateAttribute("ranim:width", Sdf.ValueTypeNames.Float, custom=True).Set(float(it["width"]))
+                if "topOffset" in it:
+                    prim.CreateAttribute("ranim:topOffset", Sdf.ValueTypeNames.Float, custom=True).Set(float(it["topOffset"]))
+            print(f"[usd] wrote {len(items)} Maya-authored marker(s) under /{asset_name}/{scope_name}")
+        marker_json_path.unlink()
+
+    # Write LOD-independent Colliders scope outside VariantSet("lod") so LOD0/1/2 share identical analytic colliders
+    col_json_path = lod_dir / f"{asset_name}_colliders.json"
+    if col_json_path.exists():
+        from pxr import Vt
+        colliders = json.loads(col_json_path.read_text(encoding="utf-8"))
+        col_scope = UsdGeom.Scope.Define(stage, f"/{asset_name}/Colliders")
+        UsdGeom.Imageable(col_scope.GetPrim()).CreatePurposeAttr(UsdGeom.Tokens.guide)
+        UsdGeom.Imageable(col_scope.GetPrim()).CreateVisibilityAttr(UsdGeom.Tokens.invisible)
+        for c in colliders:
+            hx, hy, hz = [float(v) for v in c["halfExtents"]]
+            cx, cy, cz = [float(v) for v in c["center"]]
+            rx, ry, rz = [float(v) for v in c["rotateXYZ"]]
+            m = UsdGeom.Mesh.Define(stage, f"/{asset_name}/Colliders/{c['name']}")
+            prim = m.GetPrim()
+            m.CreatePurposeAttr(UsdGeom.Tokens.guide)
+            m.CreateVisibilityAttr(UsdGeom.Tokens.invisible)
+            m.CreateOrientationAttr(UsdGeom.Tokens.rightHanded)
+            pts = Vt.Vec3fArray([
+                Gf.Vec3f(-hx, -hy, -hz), Gf.Vec3f( hx, -hy, -hz),
+                Gf.Vec3f( hx,  hy, -hz), Gf.Vec3f(-hx,  hy, -hz),
+                Gf.Vec3f(-hx, -hy,  hz), Gf.Vec3f( hx, -hy,  hz),
+                Gf.Vec3f( hx,  hy,  hz), Gf.Vec3f(-hx,  hy,  hz),
+            ])
+            m.CreatePointsAttr(pts)
+            m.CreateExtentAttr(Vt.Vec3fArray([Gf.Vec3f(-hx, -hy, -hz), Gf.Vec3f(hx, hy, hz)]))
+            m.CreateFaceVertexCountsAttr(Vt.IntArray([4, 4, 4, 4, 4, 4]))
+            m.CreateFaceVertexIndicesAttr(Vt.IntArray([
+                0, 3, 2, 1,  # -Z
+                4, 5, 6, 7,  # +Z
+                0, 1, 5, 4,  # -Y
+                2, 3, 7, 6,  # +Y
+                0, 4, 7, 3,  # -X
+                1, 2, 6, 5,  # +X
+            ]))
+            m.AddTranslateOp().Set(Gf.Vec3d(cx, cy, cz))
+            m.AddRotateXYZOp().Set(Gf.Vec3f(rx, ry, rz))
+            prim.CreateAttribute("ranim:collider", Sdf.ValueTypeNames.String, custom=True).Set(c["collider"])
+            prim.CreateAttribute("ranim:collisionTag", Sdf.ValueTypeNames.String, custom=True).Set(c["collisionTag"])
+            prim.CreateAttribute("ranim:noDecimate", Sdf.ValueTypeNames.Bool, custom=True).Set(bool(c.get("noDecimate", True)))
+        print(f"[usd] wrote {len(colliders)} LOD-independent collider(s) under /{asset_name}/Colliders")
+        col_json_path.unlink()
 
     vset = root_prim.GetVariantSets().AddVariantSet("lod")
     for lod_idx, usd_file in lod_files:

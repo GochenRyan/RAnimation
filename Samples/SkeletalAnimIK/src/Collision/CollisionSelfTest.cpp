@@ -9,6 +9,10 @@
 
 #include <Collision/CollisionProfile.h>
 #include <Collision/CollisionWorld.h>
+#include <Controls/CharacterController.h>
+#include <Model/Model.h>
+#include <Model/ModelAndInstanceData.h>
+#include <Model/ModelInstance.h>
 #include <Model/UsdModelLoader.h>
 
 namespace RAnimation
@@ -539,6 +543,410 @@ namespace RAnimation
 
             world.Shutdown();
         }
+
+        void TestDualChannelRampAndCapsuleSweep()
+        {
+            fmt::print("\n-- dual-channel StairRamp (4C-1) + solid CapsuleSweepMove (5A) + SphereCastTerrain (3B) --\n");
+            CollisionWorld world;
+            std::string error;
+            Check(world.Init(8, {CollisionThreadingPolicy::Mode::Single, 1, 32}, error), "world Init: " + error);
+
+            // Build hollow 0.97 m tall box (like Contact_Lab Top_landing at Z=[-1.0, -2.0]) + floor at Y=0.
+            StaticMeshDesc mesh;
+            auto addQuad = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d)
+            {
+                const uint32_t base = static_cast<uint32_t>(mesh.vertices.size());
+                mesh.vertices.push_back(a);
+                mesh.vertices.push_back(b);
+                mesh.vertices.push_back(c);
+                mesh.vertices.push_back(d);
+                mesh.indices.insert(mesh.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+            };
+            // Floor Y = 0
+            addQuad({-5, 0, 5}, {5, 0, 5}, {5, 0, -5}, {-5, 0, -5});
+            // Hollow tall box front wall facing +Z at Z = -1.0, Y = [0..0.97], X = [-1..1]
+            addQuad({-1, 0, -1}, {1, 0, -1}, {1, 0.97f, -1}, {-1, 0.97f, -1});
+            // Top face of box Y = 0.97
+            addQuad({-1, 0.97f, -1}, {1, 0.97f, -1}, {1, 0.97f, -2}, {-1, 0.97f, -2});
+
+            // MoveOnly invisible StairRamp hovering at Y = 0.50 over X = [2.0..4.0], Z = [-1..1]
+            StaticBoxDesc ramp;
+            ramp.center = glm::vec3(3.0f, 0.47f, 0.0f);
+            ramp.halfExtents = glm::vec3(1.0f, 0.03f, 1.0f);
+            ramp.isRamp = true;
+
+            Check(world.SetStaticScene(std::span<const StaticBoxDesc>(&ramp, 1),
+                                       std::span<const StaticMeshDesc>(&mesh, 1),
+                                       error),
+                  "SetStaticScene with TerrainMesh + MoveOnly StairRamp: " + error);
+
+            // 4C-1: Foot IK / camera ray (includeRamps=false) ignores StairRamp and hits floor Y=0;
+            // movement ray (includeRamps=true) hits StairRamp top at Y=0.50!
+            TerrainRayHit ikHit, moveHit, sphereHit;
+            const bool okIk = world.RayCastTerrain({3.0f, 1.0f, 0.0f}, {3.0f, -0.5f, 0.0f}, ikHit, /*includeRamps=*/false);
+            const bool okMove = world.RayCastTerrain({3.0f, 1.0f, 0.0f}, {3.0f, -0.5f, 0.0f}, moveHit, /*includeRamps=*/true);
+            const bool okSphere = world.SphereCastTerrain({3.0f, 1.0f, 0.0f}, {3.0f, -0.5f, 0.0f}, 0.07f, sphereHit, /*includeRamps=*/false);
+            Check(okIk && std::fabs(ikHit.point.y) < 0.02f, "4C-1: Foot IK ray (includeRamps=false) ignores invisible StairRamp");
+            Check(okMove && std::fabs(moveHit.point.y - 0.50f) < 0.02f, "4C-1: movement ray (includeRamps=true) hits StairRamp top");
+            Check(okSphere && std::fabs(sphereHit.point.y) < 0.02f, "3B: SphereCastTerrain ignores StairRamp and hits floor");
+
+            // 5A: Solid capsule sweep walking straight into hollow 0.97 m box MUST stop outside Z >= -0.71 (r=0.30)
+            CapsuleSweepResult swGround;
+            world.CapsuleSweepMove(glm::vec3(0.0f, 0.0f, -0.55f), glm::vec3(0.0f, 0.0f, -0.40f),
+                                   0.30f, 1.75f, 0.35f, 45.0f, /*grounded=*/true, swGround);
+            Check(swGround.hitWall && swGround.endFootPos.z >= -0.72f && swGround.wallNormal.z > 0.8f,
+                  fmt::format("5A: grounded CapsuleSweep blocks hollow 0.97m box outside wall (z={:.3f})", swGround.endFootPos.z));
+
+            // 5A diagonal slide along wall: X advances cleanly while Z stays outside
+            CapsuleSweepResult swSlide;
+            world.CapsuleSweepMove(glm::vec3(0.0f, 0.0f, -0.68f), glm::vec3(0.25f, 0.0f, -0.25f),
+                                   0.30f, 1.75f, 0.35f, 45.0f, /*grounded=*/false, swSlide);
+            Check(swSlide.hitWall && swSlide.endFootPos.z >= -0.72f && swSlide.endFootPos.x > 0.15f,
+                  fmt::format("5A: airborne CapsuleSweep slides along wall without tunneling (x={:.3f}, z={:.3f})",
+                              swSlide.endFootPos.x, swSlide.endFootPos.z));
+
+            // H2 regression: standing on a legal 40-deg walkable slope (> 24.6 deg initial penetration threshold)
+            // must move smoothly sideways, downhill, and uphill without stalling; airborne hit must NOT lift up.
+            {
+                StaticMeshDesc slopeMesh;
+                const float tan40 = std::tan(glm::radians(40.0f));
+                // Plane y = (-z) * tan(40 deg) over X=[-4..4], Z=[-3..3] (uphill along -Z, normal=(0, cos40, sin40))
+                auto addSlopeQ = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d)
+                {
+                    const uint32_t base = static_cast<uint32_t>(slopeMesh.vertices.size());
+                    slopeMesh.vertices.insert(slopeMesh.vertices.end(), {a, b, c, d});
+                    slopeMesh.indices.insert(slopeMesh.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+                };
+                addSlopeQ({-4, -3.0f * tan40, 3}, {4, -3.0f * tan40, 3}, {4, 3.0f * tan40, -3}, {-4, 3.0f * tan40, -3});
+                Check(world.SetStaticScene({}, std::span<const StaticMeshDesc>(&slopeMesh, 1), error),
+                      "H2: set 40-deg slope static mesh: " + error);
+
+                CapsuleSweepResult swSide, swDown, swUp, swAir;
+                world.CapsuleSweepMove(glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.20f, 0.0f, 0.0f),
+                                       0.30f, 1.75f, 0.35f, 45.0f, /*grounded=*/true, swSide);
+                world.CapsuleSweepMove(glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, 0.20f),
+                                       0.30f, 1.75f, 0.35f, 45.0f, /*grounded=*/true, swDown);
+                world.CapsuleSweepMove(glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, -0.20f),
+                                       0.30f, 1.75f, 0.35f, 45.0f, /*grounded=*/true, swUp);
+                world.CapsuleSweepMove(glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, -0.20f),
+                                       0.30f, 1.75f, 0.35f, 45.0f, /*grounded=*/false, swAir);
+                Check(swSide.endFootPos.x > 0.18f && swDown.endFootPos.z > 0.18f && swUp.endFootPos.z < -0.18f,
+                      fmt::format("H2: 40-deg walkable slope moves cleanly sideways/down/up (dx={:.3f}, dzDown={:.3f}, dzUp={:.3f})",
+                                  swSide.endFootPos.x, swDown.endFootPos.z, swUp.endFootPos.z));
+                Check(swAir.endFootPos.y <= 0.001f,
+                      fmt::format("H2: airborne CapsuleSweep does not artificially lift on walkable slope (y={:.3f})",
+                                  swAir.endFootPos.y));
+            }
+
+            // M4 regression: Step-Up under a low ceiling (1.80 m height over a 0.20 m step with 1.75 m capsule) must be blocked.
+            {
+                StaticMeshDesc ceilMesh;
+                auto addQ = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d)
+                {
+                    const uint32_t base = static_cast<uint32_t>(ceilMesh.vertices.size());
+                    ceilMesh.vertices.insert(ceilMesh.vertices.end(), {a, b, c, d});
+                    ceilMesh.indices.insert(ceilMesh.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+                };
+                // Floor Y=0, 0.20 m step at Z=-0.60, low ceiling facing -Y at Y=1.80 above Z=[-2..2]
+                addQ({-2, 0, 2}, {2, 0, 2}, {2, 0, -2}, {-2, 0, -2});
+                addQ({-2, 0, -0.6f}, {2, 0, -0.6f}, {2, 0.20f, -0.6f}, {-2, 0.20f, -0.6f});
+                addQ({-2, 0.20f, -0.6f}, {2, 0.20f, -0.6f}, {2, 0.20f, -2}, {-2, 0.20f, -2});
+                addQ({-2, 1.80f, -2}, {2, 1.80f, -2}, {2, 1.80f, 2}, {-2, 1.80f, 2});
+                Check(world.SetStaticScene({}, std::span<const StaticMeshDesc>(&ceilMesh, 1), error),
+                      "M4: set low-ceiling step mesh: " + error);
+
+                CapsuleSweepResult swLowCeil;
+                world.CapsuleSweepMove(glm::vec3(0.0f, 0.0f, -0.25f), glm::vec3(0.0f, 0.0f, -0.30f),
+                                       0.30f, 1.75f, 0.35f, 45.0f, /*grounded=*/true, swLowCeil);
+                Check(!swLowCeil.steppedUp && swLowCeil.hitWall,
+                      fmt::format("M4: Step-Up blocked by low ceiling headroom (steppedUp={}, hitWall={}, z={:.3f})",
+                                  swLowCeil.steppedUp, swLowCeil.hitWall, swLowCeil.endFootPos.z));
+            }
+
+            // Station 05 PerBone wall-contact regression: hand_r touching a static wall must NOT shove
+            // the character's locomotion root away from the wall, while pelvis still blocks walls cleanly.
+            {
+                StaticMeshDesc wallMesh;
+                auto addQ = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d)
+                {
+                    const uint32_t base = static_cast<uint32_t>(wallMesh.vertices.size());
+                    wallMesh.vertices.insert(wallMesh.vertices.end(), {a, b, c, d});
+                    wallMesh.indices.insert(wallMesh.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+                };
+                addQ({-2, 0, -1.2f}, {2, 0, -1.2f}, {2, 2.4f, -1.2f}, {-2, 2.4f, -1.2f});
+                Check(world.SetStaticScene({}, std::span<const StaticMeshDesc>(&wallMesh, 1), error),
+                      "PerBone wall regression: set wall mesh: " + error);
+
+                CollisionProfile limbProf;
+                limbProf.path = "<limb-wall-test>";
+                CollisionShapeDesc pelvisS;
+                pelvisS.bone = "pelvis";
+                pelvisS.nodeIndex = 0;
+                pelvisS.type = CollisionShapeDesc::Type::Sphere;
+                pelvisS.radius = 0.18f;
+                CollisionShapeDesc handS;
+                handS.bone = "hand_r";
+                handS.nodeIndex = 1;
+                handS.type = CollisionShapeDesc::Type::Box;
+                handS.halfExtents = glm::vec3(0.06f, 0.12f, 0.08f);
+                limbProf.shapes = {pelvisS, handS};
+
+                Check(world.AddBody(0, limbProf, CollisionBodyKind::PerBone, glm::vec3(0.0f, 0.0f, -0.72f), error),
+                      "PerBone wall regression: AddBody: " + error);
+                // Pelvis stands comfortably 0.48 m off the wall; hand_r reaches onto the wall face (Z = -1.20)
+                CollisionShapePose poses[2];
+                poses[0].position = glm::vec3(0.0f, 0.95f, -0.72f);
+                poses[1].position = glm::vec3(0.0f, 1.30f, -1.19f);
+                world.SetBodyPose(0, glm::vec3(0.0f, 0.0f, -0.72f), poses);
+                world.Step(1.0f / 60.0f);
+                Check(world.Resolve().empty() && (world.ContactShapeMask(0) & 2u) != 0u,
+                      "PerBone wall regression: hand_r touching wall records contact bit without root pushback");
+
+                // Pelvis penetrating the wall still pushes the character root back cleanly
+                poses[0].position = glm::vec3(0.0f, 0.95f, -1.10f);
+                world.SetBodyPose(0, glm::vec3(0.0f, 0.0f, -1.10f), poses);
+                world.Step(1.0f / 60.0f);
+                const auto pWall = world.Resolve();
+                Check(pWall.size() == 1 && pWall[0].delta.z > 0.05f,
+                      fmt::format("PerBone wall regression: pelvis still blocks wall (+Z push={:.3f})",
+                                  pWall.empty() ? 0.0f : pWall[0].delta.z));
+                world.RemoveBody(0);
+            }
+
+            world.Shutdown();
+        }
+
+        void TestKccSteepSlopeLocomotion()
+        {
+            fmt::print("\n-- KCC grounded steep-slope locomotion (downhill / uphill slide / idle slide / Contact_Lab St03) --\n");
+            CollisionWorld world;
+            CollisionThreadingPolicy single;
+            single.mode = CollisionThreadingPolicy::Mode::Single;
+            std::string error;
+            Check(world.Init(16, single, error), "KCC slope test: world init: " + error);
+
+            auto makeTerrainQuery = [&](float maxSlopeDeg = 45.0f, float maxStep = 0.35f) -> TerrainQuery
+            {
+                TerrainQuery q;
+                q.maxSlopeAngleDeg = maxSlopeDeg;
+                q.maxStepHeight = maxStep;
+                q.raycast = [&world, maxSlopeDeg](const glm::vec3& from, const glm::vec3& to) -> TerrainProbeResult
+                {
+                    TerrainRayHit hit;
+                    TerrainProbeResult out;
+                    if (world.QueryGroundSupport(from, to, maxSlopeDeg, hit, /*includeRamps=*/true))
+                    {
+                        out.hit = true;
+                        out.point = hit.point;
+                        out.normal = hit.normal;
+                    }
+                    return out;
+                };
+                q.capsuleSweep = [&world](const glm::vec3& startFootPos,
+                                          const glm::vec3& desiredDeltaXZ,
+                                          float radius,
+                                          float totalHeight,
+                                          float maxStepHeight,
+                                          float maxSlopeAngleDeg,
+                                          bool grounded) -> TerrainCapsuleSweepResult
+                {
+                    CapsuleSweepResult raw;
+                    world.CapsuleSweepMove(
+                            startFootPos, desiredDeltaXZ, radius, totalHeight, maxStepHeight, maxSlopeAngleDeg, grounded, raw);
+                    TerrainCapsuleSweepResult out;
+                    out.endFootPos = raw.endFootPos;
+                    out.hitWall = raw.hitWall;
+                    out.wallNormal = raw.wallNormal;
+                    out.steppedUp = raw.steppedUp;
+                    return out;
+                };
+                return q;
+            };
+
+            auto model = std::make_shared<Model>();
+            model->SetModelFileNamePathForTest("UAL_Mannequin.asset.usda");
+            auto inst = std::make_shared<ModelInstance>(model, glm::vec3(0.0f), glm::vec3(0.0f), 1.0f);
+            ModelAndInstanceData dummyScene{};
+            dummyScene.miModelInstances.push_back(inst);
+
+            CharacterController ctrl;
+            Check(ctrl.Init(ASSETS_SRC_DIR "/SkeletalAnimIK", error), "KCC slope test: controller init: " + error);
+            Check(ctrl.Attach(inst, error), "KCC slope test: controller attach: " + error);
+            const TerrainQuery tq = makeTerrainQuery(45.0f, 0.35f);
+
+            auto resetChar = [&](const glm::vec3& pos, float yawDeg)
+            {
+                inst->SetTranslation(pos);
+                inst->SetRotation(glm::vec3(0.0f, yawDeg, 0.0f));
+                ctrl.SyncMotionFromInstance(/*clearAirborne=*/true);
+                CharacterInput zero{};
+                ctrl.SetInput(zero);
+                ctrl.Update(1.0f / 60.0f, dummyScene, &tq);
+            };
+
+            // 1) Synthetic 60-deg steep cliff rising along -Z from Z = -1.0 (flat floor on Z >= -1.0).
+            {
+                StaticMeshDesc cliffMesh;
+                auto addQ = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d)
+                {
+                    const uint32_t base = static_cast<uint32_t>(cliffMesh.vertices.size());
+                    cliffMesh.vertices.insert(cliffMesh.vertices.end(), {a, b, c, d});
+                    cliffMesh.indices.insert(cliffMesh.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+                };
+                const float tan60 = std::tan(glm::radians(60.0f));
+                addQ({-6, 0, 4}, {6, 0, 4}, {6, 0, -1.0f}, {-6, 0, -1.0f});
+                addQ({-6, 0, -1.0f}, {6, 0, -1.0f}, {6, 2.0f * tan60, -3.0f}, {-6, 2.0f * tan60, -3.0f});
+                Check(world.SetStaticScene({}, std::span<const StaticMeshDesc>(&cliffMesh, 1), error),
+                      "KCC slope test: set 60-deg cliff mesh: " + error);
+
+                // 1a) Straight uphill into 60-deg cliff must be blocked (no climbing).
+                resetChar(glm::vec3(0.0f, 0.0f, -0.50f), 0.0f); // yaw=0 faces -Z
+                CharacterInput inUp{};
+                inUp.moveY = 1.0f;
+                for (int f = 0; f < 45; ++f)
+                {
+                    ctrl.SetInput(inUp);
+                    ctrl.Update(1.0f / 60.0f, dummyScene, &tq);
+                }
+                const glm::vec3 upPos = inst->GetTranslation();
+                Check(upPos.y <= 0.03f && upPos.z >= -1.05f,
+                      fmt::format("KCC: 60-deg cliff blocks straight uphill climb (y={:.3f}, z={:.3f})", upPos.y, upPos.z));
+
+                // 1b) Diagonal input into 60-deg cliff must slide laterally along +X without climbing or freezing.
+                resetChar(glm::vec3(0.0f, 0.0f, -0.68f), 0.0f);
+                CharacterInput inDiag{};
+                inDiag.moveX = 1.0f;
+                inDiag.moveY = 1.0f;
+                for (int f = 0; f < 45; ++f)
+                {
+                    ctrl.SetInput(inDiag);
+                    ctrl.Update(1.0f / 60.0f, dummyScene, &tq);
+                }
+                const glm::vec3 diagPos = inst->GetTranslation();
+                Check(diagPos.x > 0.35f && diagPos.y <= 0.03f,
+                      fmt::format("KCC: 60-deg cliff slides laterally on diagonal input (x={:.3f}, y={:.3f}, z={:.3f})",
+                                  diagPos.x, diagPos.y, diagPos.z));
+
+                // 1c) Small-angle diagonal crab-climb into 60-deg cliff must NOT gain elevation (exploit guard).
+                resetChar(glm::vec3(0.0f, 0.0f, -0.68f), 0.0f);
+                CharacterInput inCrab{};
+                inCrab.moveX = 1.0f;
+                inCrab.moveY = 0.1f;
+                for (int f = 0; f < 120; ++f)
+                {
+                    ctrl.SetInput(inCrab);
+                    ctrl.Update(1.0f / 60.0f, dummyScene, &tq);
+                }
+                const glm::vec3 crabPos = inst->GetTranslation();
+                Check(crabPos.x > 0.50f && crabPos.y <= 0.03f,
+                      fmt::format("KCC: 60-deg cliff blocks small-angle crab-climb exploit (x={:.3f}, y={:.3f}, z={:.3f})",
+                                  crabPos.x, crabPos.y, crabPos.z));
+
+                // 1d) Standing idle mid-way on unsupported 60-deg cliff must slide downhill toward flat floor.
+                const float midZ = -1.60f;
+                const float midY = (-1.0f - midZ) * tan60;
+                inst->SetTranslation(glm::vec3(0.0f, midY, midZ));
+                inst->SetRotation(glm::vec3(0.0f, 0.0f, 0.0f));
+                ctrl.SyncMotionFromInstance(/*clearAirborne=*/true);
+                CharacterInput inIdle{};
+                for (int f = 0; f < 45; ++f)
+                {
+                    ctrl.SetInput(inIdle);
+                    ctrl.Update(1.0f / 60.0f, dummyScene, &tq);
+                }
+                const glm::vec3 idleSlidePos = inst->GetTranslation();
+                Check(idleSlidePos.z > midZ + 0.35f && idleSlidePos.y < midY - 0.50f,
+                      fmt::format("KCC: idle on unsupported 60-deg cliff slides downhill (z={:.3f}->{:.3f}, y={:.3f}->{:.3f})",
+                                  midZ, idleSlidePos.z, midY, idleSlidePos.y));
+
+                // 1e) Holding W straight uphill while already mid-way on 60-deg cliff must still slide downhill (no Spider-Man hover).
+                inst->SetTranslation(glm::vec3(0.0f, midY, midZ));
+                inst->SetRotation(glm::vec3(0.0f, 0.0f, 0.0f));
+                ctrl.SyncMotionFromInstance(/*clearAirborne=*/true);
+                for (int f = 0; f < 45; ++f)
+                {
+                    ctrl.SetInput(inUp);
+                    ctrl.Update(1.0f / 60.0f, dummyScene, &tq);
+                }
+                const glm::vec3 midUpPos = inst->GetTranslation();
+                Check(midUpPos.z > midZ + 0.35f && midUpPos.y < midY - 0.50f,
+                      fmt::format("KCC: holding W mid-way on 60-deg cliff still slides downhill (z={:.3f}->{:.3f}, y={:.3f}->{:.3f})",
+                                  midZ, midUpPos.z, midY, midUpPos.y));
+            }
+
+            // 1f) Standing idle on a near-vertical 85-deg cliff face must detach into airborne instead of gluing to the wall.
+            {
+                StaticMeshDesc wallSlopeMesh;
+                auto addQ = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d)
+                {
+                    const uint32_t base = static_cast<uint32_t>(wallSlopeMesh.vertices.size());
+                    wallSlopeMesh.vertices.insert(wallSlopeMesh.vertices.end(), {a, b, c, d});
+                    wallSlopeMesh.indices.insert(wallSlopeMesh.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+                };
+                const float tan85 = std::tan(glm::radians(85.0f));
+                addQ({-4, 0, 4}, {4, 0, 4}, {4, 0, -1.0f}, {-4, 0, -1.0f});
+                addQ({-4, 0, -1.0f}, {4, 0, -1.0f}, {4, 0.5f * tan85, -1.5f}, {-4, 0.5f * tan85, -1.5f});
+                Check(world.SetStaticScene({}, std::span<const StaticMeshDesc>(&wallSlopeMesh, 1), error),
+                      "KCC slope test: set 85-deg cliff mesh: " + error);
+
+                const float wallZ = -1.20f;
+                const float wallY = (-1.0f - wallZ) * tan85;
+                inst->SetTranslation(glm::vec3(0.0f, wallY, wallZ));
+                inst->SetRotation(glm::vec3(0.0f, 0.0f, 0.0f));
+                ctrl.SyncMotionFromInstance(/*clearAirborne=*/true);
+                CharacterInput inIdle{};
+                bool detachedAirborne = false;
+                for (int f = 0; f < 10; ++f)
+                {
+                    ctrl.SetInput(inIdle);
+                    ctrl.Update(1.0f / 60.0f, dummyScene, &tq);
+                    if (ctrl.Motion().airborne)
+                    {
+                        detachedAirborne = true;
+                    }
+                }
+                Check(detachedAirborne && inst->GetTranslation().y < wallY - 0.05f,
+                      fmt::format("KCC: idle on 85-deg near-vertical cliff detaches airborne (airborne={}, y={:.3f}->{:.3f})",
+                                  detachedAirborne, wallY, inst->GetTranslation().y));
+            }
+
+            // 2) Exact Contact_Lab Station 03 regression (my_replay.replay.json coordinates on 49.13-deg Face #68).
+            {
+                const std::string labUsd = ASSETS_SRC_DIR "/SkeletalAnimIK/environments/contact_lab/Contact_Lab.static.usda";
+                UsdCollisionMesh labMesh;
+                Check(LoadUsdCollisionMesh(labUsd, "LOD0", labMesh), "KCC St03 regression: load Contact_Lab LOD0 mesh");
+                StaticMeshDesc labDesc;
+                labDesc.vertices = std::move(labMesh.vertices);
+                labDesc.indices = std::move(labMesh.indices);
+                Check(world.SetStaticScene({}, std::span<const StaticMeshDesc>(&labDesc, 1), error),
+                      "KCC St03 regression: set Contact_Lab static mesh: " + error);
+
+                const glm::vec3 startPos(3.988966f, 0.236845f, 4.941862f);
+                resetChar(startPos, -47.40f);
+                CharacterInput inFwd{};
+                inFwd.moveY = 1.0f;
+                inFwd.hasTargetYaw = true;
+                inFwd.targetYawDeg = -47.40f;
+                bool everAirborne = false;
+                for (int f = 0; f < 90; ++f)
+                {
+                    ctrl.SetInput(inFwd);
+                    ctrl.Update(1.0f / 60.0f, dummyScene, &tq);
+                    if (ctrl.Motion().airborne)
+                    {
+                        everAirborne = true;
+                    }
+                }
+                const glm::vec3 endPos = inst->GetTranslation();
+                const float travelXZ = glm::length(glm::vec2(endPos.x - startPos.x, endPos.z - startPos.z));
+                Check(travelXZ > 1.2f && !everAirborne && endPos.y < 0.05f,
+                      fmt::format("KCC St03 regression: walks cleanly downhill off 49.1-deg rock facet (travel={:.2f}m, end=({:.2f},{:.2f},{:.2f}), airborne={})",
+                                  travelXZ, endPos.x, endPos.y, endPos.z, everAirborne));
+            }
+
+            ctrl.Detach();
+            world.Shutdown();
+        }
     } // namespace
 
     int RunCollisionSelfTests()
@@ -554,6 +962,8 @@ namespace RAnimation
         TestStaticLayer();
         TestTerrainMeshAndRay();
         TestRootCapsuleAndKindSwitch();
+        TestDualChannelRampAndCapsuleSweep();
+        TestKccSteepSlopeLocomotion();
         fmt::print("\nCollision result: {}/{} passed\n", gChecks - gFails, gChecks);
         return gFails;
     }

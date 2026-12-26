@@ -419,6 +419,7 @@ def Scope "AnimGraph"
         custom rel ranim:in:In0 = </AnimGraph/Node_17>
         custom rel ranim:in:In1 = </AnimGraph/Node_27>
         custom rel ranim:in:In10 = </AnimGraph/Node_36>
+        custom rel ranim:in:In11 = </AnimGraph/Node_65>
         custom rel ranim:in:In2 = </AnimGraph/Node_28>
         custom rel ranim:in:In3 = </AnimGraph/Node_29>
         custom rel ranim:in:In4 = </AnimGraph/Node_30>
@@ -429,7 +430,7 @@ def Scope "AnimGraph"
         custom rel ranim:in:In9 = </AnimGraph/Node_35>
         custom string ranim:name = "LocoSelect"
         custom string ranim:type = "CrossfadeSelect"
-        custom string[] ranim:inputNames = ["stand", "crouch", "sprint_enter", "sprint_loop", "sprint_exit", "turn90_l", "turn90_r", "jump_start", "jump_loop", "jump_land", "death"]
+        custom string[] ranim:inputNames = ["stand", "crouch", "sprint_enter", "sprint_loop", "sprint_exit", "turn90_l", "turn90_r", "jump_start", "jump_loop", "jump_land", "death", "carry"]
     }
 
     def Scope "Node_38"
@@ -488,7 +489,7 @@ def Scope "AnimGraph"
         custom float ranim:param = 0
         custom float2 ranim:editorPos = (1100, 500)
         custom int ranim:blendDepth = 2
-        custom rel ranim:in:Base = </AnimGraph/Node_37>
+        custom rel ranim:in:Base = </AnimGraph/Node_59>
         custom rel ranim:in:Layer = </AnimGraph/Node_42>
         custom string ranim:maskRoot = "spine_01"
         custom string ranim:name = "UpperBodyLayer"
@@ -508,7 +509,7 @@ def Scope "AnimGraph"
     {
         custom float ranim:ikAlpha = 1
         custom float2 ranim:editorPos = (2240, 500)
-        custom rel ranim:in:Source = </AnimGraph/Node_55>
+        custom rel ranim:in:Source = </AnimGraph/Node_68>
         custom string ranim:chainName = "LeftLeg"
         custom string ranim:name = "IK_LeftLeg"
         custom string ranim:targetName = "FootL"
@@ -526,11 +527,22 @@ def Scope "AnimGraph"
         custom string ranim:type = "IKChain"
     }
 
-    def Scope "Node_47"
+    def Scope "Node_49"
     {
         custom float ranim:ikAlpha = 1
         custom float2 ranim:editorPos = (2760, 500)
         custom rel ranim:in:Source = </AnimGraph/Node_46>
+        custom string ranim:chainName = "LookAt"
+        custom string ranim:name = "IK_LookAt"
+        custom string ranim:targetName = "LookAt"
+        custom string ranim:type = "LookAt"
+    }
+
+    def Scope "Node_47"
+    {
+        custom float ranim:ikAlpha = 1
+        custom float2 ranim:editorPos = (3020, 500)
+        custom rel ranim:in:Source = </AnimGraph/Node_49>
         custom string ranim:chainName = "LeftArm"
         custom string ranim:name = "IK_LeftArm"
         custom string ranim:targetName = "HandL"
@@ -540,7 +552,7 @@ def Scope "AnimGraph"
     def Scope "Node_48"
     {
         custom float ranim:ikAlpha = 1
-        custom float2 ranim:editorPos = (3020, 500)
+        custom float2 ranim:editorPos = (3280, 500)
         custom rel ranim:in:Source = </AnimGraph/Node_47>
         custom string ranim:chainName = "RightArm"
         custom string ranim:name = "IK_RightArm"
@@ -548,22 +560,11 @@ def Scope "AnimGraph"
         custom string ranim:type = "IKChain"
     }
 
-    def Scope "Node_49"
-    {
-        custom float ranim:ikAlpha = 1
-        custom float2 ranim:editorPos = (3280, 500)
-        custom rel ranim:in:Source = </AnimGraph/Node_48>
-        custom string ranim:chainName = "LookAt"
-        custom string ranim:name = "IK_LookAt"
-        custom string ranim:targetName = "LookAt"
-        custom string ranim:type = "LookAt"
-    }
-
     def Scope "Node_50"
     {
         custom float ranim:ikAlpha = 1
         custom float2 ranim:editorPos = (3540, 500)
-        custom rel ranim:in:Source = </AnimGraph/Node_49>
+        custom rel ranim:in:Source = </AnimGraph/Node_48>
         custom string ranim:name = "IK_Twist"
         custom string ranim:type = "TwistSolver"
     }
@@ -635,6 +636,126 @@ def Scope "AnimGraph"
         custom int ranim:clipIndex = 0
         custom string ranim:clipName = "Idle_Loop"
         custom string ranim:type = "ClipPlayer"
+    }
+
+    def Scope "Node_58"
+    {
+        custom bool ranim:looping = 0
+        custom float ranim:playRate = 1.2
+        custom float2 ranim:editorPos = (800, 620)
+        custom int ranim:clipIndex = 0
+        custom string ranim:clipName = "Jump_Land"
+        custom string ranim:type = "ClipPlayer"
+        custom string ranim:name = "LandAdditiveClip"
+    }
+
+    def Scope "Node_59"
+    {
+        custom string ranim:additiveSpace = "LocalSpace"
+        custom float ranim:param = 0
+        custom float2 ranim:editorPos = (960, 500)
+        custom rel ranim:in:Additive = </AnimGraph/Node_58>
+        custom rel ranim:in:Base = </AnimGraph/Node_37>
+        custom rel ranim:in:Ref = </AnimGraph/Node_0>
+        custom string ranim:name = "LandAdditive"
+        custom string ranim:type = "AdditiveBlend"
+    }
+
+    def Scope "Node_60"
+    {
+        custom bool ranim:looping = 1
+        custom float ranim:playRate = 1
+        custom float2 ranim:editorPos = (60, 2400)
+        custom int ranim:clipIndex = 0
+        custom string ranim:clipName = "Carry_Idle_Loop"
+        custom string ranim:type = "ClipPlayer"
+    }
+
+    def Scope "Node_61"
+    {
+        custom bool ranim:looping = 1
+        custom float ranim:playRate = 1
+        custom float2 ranim:editorPos = (60, 2460)
+        custom int ranim:clipIndex = 0
+        custom string ranim:clipName = "Carry_Walk_Fwd_Loop"
+        custom string ranim:type = "ClipPlayer"
+    }
+
+    def Scope "Node_62"
+    {
+        custom bool ranim:looping = 1
+        custom float ranim:playRate = 1
+        custom float2 ranim:editorPos = (60, 2520)
+        custom int ranim:clipIndex = 0
+        custom string ranim:clipName = "Carry_Walk_R_Loop"
+        custom string ranim:type = "ClipPlayer"
+    }
+
+    def Scope "Node_63"
+    {
+        custom bool ranim:looping = 1
+        custom float ranim:playRate = 1
+        custom float2 ranim:editorPos = (60, 2580)
+        custom int ranim:clipIndex = 0
+        custom string ranim:clipName = "Carry_Walk_Bwd_Loop"
+        custom string ranim:type = "ClipPlayer"
+    }
+
+    def Scope "Node_64"
+    {
+        custom bool ranim:looping = 1
+        custom float ranim:playRate = 1
+        custom float2 ranim:editorPos = (60, 2640)
+        custom int ranim:clipIndex = 0
+        custom string ranim:clipName = "Carry_Walk_L_Loop"
+        custom string ranim:type = "ClipPlayer"
+    }
+
+    def Scope "Node_65"
+    {
+        custom bool ranim:wrapX = 1
+        custom float ranim:param = 0
+        custom float ranim:param2 = 0
+        custom float2 ranim:editorPos = (400, 2520)
+        custom float2[] ranim:samplePositions2 = [(0, 0), (0, 1.3), (90, 1.3), (180, 1.3), (270, 1.3)]
+        custom rel ranim:in:Sample0 = </AnimGraph/Node_60>
+        custom rel ranim:in:Sample1 = </AnimGraph/Node_61>
+        custom rel ranim:in:Sample2 = </AnimGraph/Node_62>
+        custom rel ranim:in:Sample3 = </AnimGraph/Node_63>
+        custom rel ranim:in:Sample4 = </AnimGraph/Node_64>
+        custom string ranim:name = "Carry"
+        custom string ranim:type = "BlendSpace2D"
+    }
+
+    def Scope "Node_66"
+    {
+        custom bool ranim:looping = 1
+        custom float ranim:playRate = 1
+        custom float2 ranim:editorPos = (1860, 1020)
+        custom int ranim:clipIndex = 0
+        custom string ranim:clipName = "Idle_Loop"
+        custom string ranim:type = "ClipPlayer"
+    }
+
+    def Scope "Node_67"
+    {
+        custom float2 ranim:editorPos = (2060, 880)
+        custom rel ranim:in:Base = </AnimGraph/Node_66>
+        custom string ranim:name = "LeftHandFingers"
+        custom string ranim:slotName = "LeftHandFingers"
+        custom string ranim:type = "AnimSlot"
+    }
+
+    def Scope "Node_68"
+    {
+        custom float ranim:param = 0
+        custom float2 ranim:editorPos = (2140, 500)
+        custom int ranim:blendDepth = 0
+        custom rel ranim:in:Base = </AnimGraph/Node_55>
+        custom rel ranim:in:Layer = </AnimGraph/Node_67>
+        custom string ranim:maskRoot = "hand_l"
+        custom string ranim:name = "LeftHandFingersLayer"
+        custom string ranim:type = "LayeredBlend"
     }
 
 }

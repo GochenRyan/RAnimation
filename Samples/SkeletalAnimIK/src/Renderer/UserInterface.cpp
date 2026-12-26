@@ -30,7 +30,7 @@
 #include <IK/IKMath.h>
 #include <IK/IKSolvers.h>
 #include <IK/IKSystem.h>
-#include <AnimGraph/AnimGraphInstance.h>
+#include <Tools/GhostReplaySystem.h>
 
 using namespace RAnimation;
 
@@ -127,7 +127,8 @@ bool UserInterface::Init(RRenderData& renderData)
 {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
-    mAnimGraphPanel.PresetDir = ASSETS_SRC_DIR "/SkeletalAnimControls/animgraph";
+    mAnimGraphPanel.PresetDir = ASSETS_SRC_DIR "/SkeletalAnimIK/animgraph";
+    mAnimGraphPanel.ExtraPresetDirs = {ASSETS_SRC_DIR "/SkeletalAnimControls/animgraph"};
     mAnimGraphPanel.Initialize();
 
     ImGuiIO& io = ImGui::GetIO();
@@ -194,6 +195,22 @@ void UserInterface::exitFollow(RRenderData& renderData, ModelAndInstanceData& mo
     }
 }
 
+void UserInterface::resetActiveCamera(RRenderData& renderData, const ModelAndInstanceData& modInstData)
+{
+    CameraRig& rig = renderData.rdCameraRig;
+    rig.ResetActive();
+    if (rig.ActiveType() == CameraType::ThirdPerson &&
+        modInstData.miFollowInstance >= 0 &&
+        modInstData.miFollowInstance < static_cast<int>(modInstData.miModelInstances.size()))
+    {
+        const auto& follow = modInstData.miModelInstances[static_cast<size_t>(modInstData.miFollowInstance)];
+        if (follow)
+        {
+            rig.thirdPerson.AlignBehindCharacter(follow->GetRotation().y);
+        }
+    }
+}
+
 bool UserInterface::followTarget(RRenderData& renderData,
                                  ModelAndInstanceData& modInstData,
                                  int targetIndex,
@@ -212,8 +229,14 @@ bool UserInterface::followTarget(RRenderData& renderData,
     CameraRig& rig = renderData.rdCameraRig;
     const bool targetChanged = (modInstData.miFollowInstance != targetIndex);
     const bool enteringFirstPerson = (camType == CameraType::FirstPerson && rig.ActiveType() != CameraType::FirstPerson);
+    const bool enteringThirdPerson = (camType == CameraType::ThirdPerson && (targetChanged || rig.ActiveType() != CameraType::ThirdPerson));
     modInstData.miFollowInstance = targetIndex;
     rig.active = static_cast<int>(camType);
+    if (enteringThirdPerson)
+    {
+        // Decision 2A: auto-align ThirdPerson camera behind character's canonical -Z back at -15 deg pitch.
+        rig.thirdPerson.AlignBehindCharacter(inst->GetRotation().y);
+    }
     if (targetChanged)
     {
         rig.thirdPerson.smoothInit = false;
@@ -354,6 +377,8 @@ void UserInterface::drawMenuBarAndHotkeys(RRenderData& renderData, SceneEditor& 
         {
             ImGui::MenuItem("Control", nullptr, &mShowControlWindow);
             ImGui::MenuItem("Character Inspector", nullptr, &mShowInspectorWindow);
+            ImGui::MenuItem("Skeleton Visualizer (T-Pose)", nullptr, &mShowSkeletonWindow);
+            ImGui::MenuItem("Ghost & Replay Analyzer", nullptr, &mShowGhostReplayWindow);
             ImGui::Separator();
             ImGui::MenuItem("AnimGraph Editor", nullptr, &mAnimGraphPanel.bVisible);
             ImGui::MenuItem("Behavior Tree Editor", nullptr, &mBehaviorTreePanel.bVisible);
@@ -501,7 +526,15 @@ void UserInterface::handleCameraAndFollowHotkeys(RRenderData& renderData, SceneE
 
         if (ImGui::IsKeyPressed(ImGuiKey_R, false) || ImGui::IsKeyPressed(ImGuiKey_F5, false))
         {
-            rig.ResetActive();
+            resetActiveCamera(renderData, modInstData);
+        }
+        // F6 cycles Wireframe mode: Solid -> Wireframe -> Solid + Wireframe Overlay
+        // (works in every camera mode, including Free camera with no possessed character).
+        if (ImGui::IsKeyPressed(ImGuiKey_F6, false))
+        {
+            auto& mode = modInstData.miWireframeMode;
+            const uint8_t next = static_cast<uint8_t>((static_cast<uint8_t>(mode) + 1u) % 3u);
+            mode = static_cast<ModelAndInstanceData::WireframeMode>(next);
         }
         if (ImGui::IsKeyPressed(ImGuiKey_P, false))
         {
@@ -656,23 +689,42 @@ void UserInterface::CreateFrame(RRenderData& renderData, SceneEditor& sceneEdito
     ImGuiSliderFlags sliderFlags = ImGuiSliderFlags_AlwaysClamp;
 
     // Independent dockable windows.
+    // Stage this frame's hovered bone into mNextHoveredBone and commit at the end of CreateFrame so
+    // panels drawn earlier (2D T-Pose canvas & gauge) can still reflect hovers from BoneListScroll / drawIKPanel.
+    mNextHoveredBone = -1;
+    auto finishFrame = [&]()
+    {
+        if (mIKSystem != nullptr)
+        {
+            mIKSystem->GetSettings().hoveredBoneIndex = mNextHoveredBone;
+        }
+        renderData.rdUIGenerateTime = mUIGenerateTimer.Stop();
+    };
     mAnimGraphPanel.Draw(sceneEditor);
     mBehaviorTreePanel.Draw(sceneEditor);
     if (mShowInspectorWindow)
     {
         drawCharacterInspector(renderData, sceneEditor);
     }
+    if (mShowSkeletonWindow)
+    {
+        drawSkeletonVisualizerWindow(modInstData);
+    }
+    if (mShowGhostReplayWindow)
+    {
+        drawGhostReplayWindow(modInstData);
+    }
 
     if (!mShowControlWindow)
     {
-        renderData.rdUIGenerateTime = mUIGenerateTimer.Stop();
+        finishFrame();
         return;
     }
 
     if (!ImGui::Begin("Control", &mShowControlWindow))
     {
         ImGui::End();
-        renderData.rdUIGenerateTime = mUIGenerateTimer.Stop();
+        finishFrame();
         return;
     }
 
@@ -820,7 +872,7 @@ void UserInterface::CreateFrame(RRenderData& renderData, SceneEditor& sceneEdito
 
         if (ImGui::Button("Reset Camera (R)"))
         {
-            rig.ResetActive();
+            resetActiveCamera(renderData, modInstData);
         }
 
         ImGui::Separator();
@@ -865,17 +917,28 @@ void UserInterface::CreateFrame(RRenderData& renderData, SceneEditor& sceneEdito
             case CameraType::ThirdPerson:
             {
                 ThirdPersonCamera& cam = rig.thirdPerson;
-                char headBuf[128];
-                std::snprintf(headBuf, sizeof(headBuf), "%s", cam.headBoneName.c_str());
-                if (ImGui::InputText("Head Bone", headBuf, sizeof(headBuf)))
+                static const char* kTpModes[] = {"Camera-Relative (Action)", "Character-Local (Classic)"};
+                int cm = std::clamp(static_cast<int>(cam.controlMode), 0, 1);
+                if (ImGui::Combo("Control Mode", &cm, kTpModes, IM_ARRAYSIZE(kTpModes)))
                 {
-                    cam.headBoneName = headBuf;
+                    cam.controlMode = static_cast<ThirdPersonControlMode>(cm);
                 }
-                ImGui::SliderFloat("Distance", &cam.distance, 0.5f, 50.0f, "%.2f", sliderFlags);
+                if (cam.controlMode == ThirdPersonControlMode::CameraRelative)
+                {
+                    ImGui::SliderFloat("Turn Rate (deg/s)", &cam.characterTurnRateDeg, 120.0f, 1080.0f, "%.0f", sliderFlags);
+                }
+                ImGui::SliderFloat("Distance (m)", &cam.distance, 0.8f, 30.0f, "%.2f", sliderFlags);
+                ImGui::SliderFloat("Zoom Speed", &cam.scrollSpeed, 0.2f, 3.0f, "%.2f", sliderFlags);
+                ImGui::SliderFloat("Pivot Height (m)", &cam.pivotHeight, 0.5f, 2.5f, "%.2f", sliderFlags);
                 ImGui::SliderFloat("Yaw (azimuth)", &cam.yawDeg, 0.0f, 360.0f, "%.1f", sliderFlags);
-                ImGui::SliderFloat("Pitch (elevation)", &cam.pitchDeg, -89.0f, 89.0f, "%.1f", sliderFlags);
+                ImGui::SliderFloat("Pitch (elevation)", &cam.pitchDeg, -85.0f, 75.0f, "%.1f", sliderFlags);
                 ImGui::SliderFloat("Damping", &cam.damping, 0.5f, 30.0f, "%.1f", sliderFlags);
                 ImGui::SliderFloat("Mouse Sensitivity", &cam.mouseSensitivity, 0.01f, 1.0f, "%.3f", sliderFlags);
+                ImGui::Checkbox("Spring Arm Collision", &cam.springArmCollision);
+                if (cam.springArmCollision)
+                {
+                    ImGui::SliderFloat("Probe Margin (m)", &cam.springArmMargin, 0.05f, 0.60f, "%.2f", sliderFlags);
+                }
                 break;
             }
             case CameraType::Stationary:
@@ -888,7 +951,7 @@ void UserInterface::CreateFrame(RRenderData& renderData, SceneEditor& sceneEdito
         }
 
         ImGui::Separator();
-        ImGui::TextDisabled("1..4 / F1..F4 camera | F follow | Esc exit | P proj | R reset | RMB look");
+        ImGui::TextDisabled("1..4 / F1..F4 camera | F follow | Esc exit | P proj | R reset | RMB look | Wheel zoom");
     }
 
     // ---- Tier Scheduler & GPU Eval ------------------------------------------------------------------
@@ -1232,7 +1295,7 @@ void UserInterface::CreateFrame(RRenderData& renderData, SceneEditor& sceneEdito
 
     ImGui::End();
 
-    renderData.rdUIGenerateTime = mUIGenerateTimer.Stop();
+    finishFrame();
 }
 
 void UserInterface::drawCharacterInspector(RRenderData& renderData, SceneEditor& sceneEditor)
@@ -1368,8 +1431,13 @@ void UserInterface::drawCharacterInspector(RRenderData& renderData, SceneEditor&
     if (ImGui::Button("AnimGraph"))
     {
         mAnimGraphPanel.bVisible = true;
+        mAnimGraphPanel.BringToFront();
         const std::shared_ptr<AnimGraphAsset> graphAsset = instance->GetGraphAsset();
-        if (graphAsset && !graphAsset->Path.empty())
+        if (graphAsset && !graphAsset->bImplicit)
+        {
+            mAnimGraphPanel.ShowAsset(graphAsset);
+        }
+        else if (graphAsset && !graphAsset->Path.empty())
         {
             std::shared_ptr<AnimGraphAsset> opened = mAnimGraphPanel.LoadGraphFile(graphAsset->Path);
             if (opened)
@@ -1390,6 +1458,7 @@ void UserInterface::drawCharacterInspector(RRenderData& renderData, SceneEditor&
                 mBehaviorTreePanel.LoadTree(cfg->tree);
             }
             mBehaviorTreePanel.bVisible = true;
+            mBehaviorTreePanel.BringToFront();
         }
     }
 
@@ -1704,6 +1773,12 @@ void UserInterface::drawCollisionPanel(ModelAndInstanceData& modInstData)
     ImGui::SameLine();
     ImGui::Checkbox("Show Root Capsules", &settings.showRootCapsules);
     ImGui::Checkbox("Show terrain triangles (Blue=Ground, Red=Wall)", &settings.showTerrainTriangles);
+    ImGui::Checkbox("Show Stair Ramps (MoveOnly, Cyan-Green)", &settings.showStairRamps);
+    if (collision->StaticRampCount() > 0)
+    {
+        ImGui::SameLine();
+        ImGui::TextDisabled("(%u ramp(s))", collision->StaticRampCount());
+    }
 
     ImGui::SeparatorText("Terrain Spatial Partition (Jolt)");
     const std::vector<std::string>& lods = collision->AvailableTerrainLods();
@@ -1919,6 +1994,25 @@ void UserInterface::drawIKPanel(ModelAndInstanceData& modInstData)
     ImGui::TextDisabled("A: %u  B(GPU): %u  C(skip): %u | rays: %u | prep: %.0f us",
                         st.aTierActive, st.bTierGpuActive, st.cTierSkipped, st.rayCastsThisFrame, st.prepareUs);
 
+    // Viewport display & skeleton inspection controls (always active, even when IK is toggled off)
+    {
+        static const char* kWireModes[] = {"Solid", "Wireframe", "Solid + Wireframe (F6)"};
+        int wm = std::clamp(static_cast<int>(modInstData.miWireframeMode), 0, 2);
+        ImGui::SetNextItemWidth(190.0f);
+        if (ImGui::Combo("Wireframe Mode", &wm, kWireModes, IM_ARRAYSIZE(kWireModes)))
+        {
+            modInstData.miWireframeMode = static_cast<ModelAndInstanceData::WireframeMode>(wm);
+        }
+        ImGui::Checkbox("3D Skeleton", &s.showSkeleton3D);
+        ImGui::SameLine();
+        ImGui::Checkbox("X-Ray", &s.skeletonXRay);
+        ImGui::SameLine();
+        if (ImGui::SmallButton(mShowSkeletonWindow ? "Hide T-Pose Panel" : "T-Pose Skeleton Panel"))
+        {
+            mShowSkeletonWindow = !mShowSkeletonWindow;
+        }
+    }
+
     ImGui::BeginDisabled(!s.enabled);
     ImGui::Checkbox("Foot IK", &s.enableFootIK);
     ImGui::SameLine();
@@ -1934,14 +2028,49 @@ void UserInterface::drawIKPanel(ModelAndInstanceData& modInstData)
     ImGui::Checkbox("Poles", &s.showPoles);
     ImGui::SameLine();
     ImGui::Checkbox("Limits", &s.showLimits);
+    if (s.showLimits)
+    {
+        ImGui::SameLine();
+        ImGui::Checkbox("Focused Only", &s.showLimitsFocusedOnly);
+    }
 
     if (ImGui::TreeNode("Foot IK Parameters"))
     {
+        // Swappable FootProbe strategy selector (Decision 3B)
+        int probeModeIdx = static_cast<int>(s.footProbeMode);
+        const char* probeItems[] = {
+                FootProbeModeName(FootProbeMode::SingleRay),
+                FootProbeModeName(FootProbeMode::MidFootSphereCast),
+                FootProbeModeName(FootProbeMode::TwoPointHeelToe),
+                FootProbeModeName(FootProbeMode::ThreePointTriangle),
+        };
+        if (ImGui::Combo("Foot Probe Mode", &probeModeIdx, probeItems, IM_ARRAYSIZE(probeItems)))
+        {
+            s.footProbeMode = static_cast<FootProbeMode>(std::clamp(probeModeIdx, 0, static_cast<int>(FootProbeMode::Count) - 1));
+        }
+        if (s.footProbeMode == FootProbeMode::MidFootSphereCast)
+        {
+            ImGui::SliderFloat("Probe Sphere Radius (m)", &s.footProbeSphereRadius, 0.02f, 0.16f, "%.3f");
+        }
+        ImGui::Checkbox("Enable Foot Lock (Hysteresis)", &s.enableFootLock);
+        ImGui::SameLine();
+        ImGui::Checkbox("Enable Toe Roll (ball)", &s.enableToeRoll);
+        ImGui::Checkbox("Enable XZ Pull-back", &s.enableFootPullBackXZ);
+        if (s.enableFootPullBackXZ)
+        {
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(130.0f);
+            ImGui::SliderFloat("Max Pull-back (m)", &s.maxFootPullBackXZ, 0.0f, 0.12f, "%.3f");
+        }
+        ImGui::Checkbox("Enable Idle Stance Mirror (A-tier)", &s.enableIdleStanceMirror);
+        ImGui::Separator();
         ImGui::SliderFloat("Foot Weight", &s.footWeight, 0.0f, 1.0f, "%.2f");
         ImGui::SliderFloat("Foot Height Offset (m)", &s.footHeightOffset, 0.0f, 0.25f, "%.4f");
+        ImGui::SliderFloat("Foot Lift Threshold (m)", &s.footLiftThreshold, 0.02f, 0.35f, "%.3f");
         ImGui::SliderFloat("Max Step Up (m)", &s.maxStepUp, 0.05f, 0.90f, "%.2f");
         ImGui::SliderFloat("Max Step Down (m)", &s.maxStepDown, 0.05f, 0.90f, "%.2f");
         ImGui::SliderFloat("Pelvis Drop Weight", &s.pelvisOffsetWeight, 0.0f, 1.0f, "%.2f");
+        ImGui::SliderFloat("Max Pelvis Drop (m)", &s.maxPelvisDrop, 0.05f, 0.50f, "%.2f");
         ImGui::SliderFloat("Max Foot Pitch (deg)", &s.maxFootPitchDeg, 0.0f, 60.0f, "%.1f");
         ImGui::SliderFloat("Max Foot Roll (deg)", &s.maxFootRollDeg, 0.0f, 45.0f, "%.1f");
         ImGui::SliderFloat("Soft Extension Start", &s.softExtensionStart, 0.80f, 0.999f, "%.3f");
@@ -1966,6 +2095,7 @@ void UserInterface::drawIKPanel(ModelAndInstanceData& modInstData)
         if (s.gazeUseOrbitTarget && !s.gazeFollowCamera)
         {
             ImGui::SliderFloat("Orbit Speed (rad/s)", &s.gazeOrbitSpeed, 0.0f, 3.0f, "%.2f");
+            ImGui::SliderFloat("Orbit Radius (m)", &s.gazeOrbitRadius, 0.5f, 5.0f, "%.2f");
         }
         if (!s.gazeUseOrbitTarget && !s.gazeFollowCamera)
         {
@@ -2019,6 +2149,8 @@ void UserInterface::drawIKPanel(ModelAndInstanceData& modInstData)
 
         ImGui::SliderFloat("Clavicle Follow", &is.clavicleFollowWeight, 0.0f, 0.45f, "%.2f");
         ImGui::SliderFloat("Hand Normal Offset (m)", &is.handNormalOffset, 0.0f, 0.12f, "%.3f");
+        ImGui::SliderFloat("Cup Trigger Range (m)", &is.cupInteractRange, 0.75f, 2.5f, "%.2f");
+        ImGui::SliderFloat("Cup Max Warp Dist (m)", &is.cupMaxTranslationWarp, 0.2f, 1.5f, "%.2f");
         ImGui::SliderFloat("Max Warp Dist (m)", &is.maxTranslationWarp, 0.2f, 3.0f, "%.2f");
         ImGui::SliderFloat("Max Warp Yaw (deg)", &is.maxRotationWarpDeg, 15.0f, 180.0f, "%.0f");
 
@@ -2119,8 +2251,16 @@ void UserInterface::drawIKPanel(ModelAndInstanceData& modInstData)
             {
                 InteractiveProp& p = props[pi];
                 ImGui::PushID(static_cast<int>(pi));
-                ImGui::Text("%s%s%s",
+                const char* archTag = "";
+                if (p.kind == InteractivePropKind::Cup)
+                {
+                    if (p.graspArchetype == GraspArchetype::CylinderWrap) archTag = " [CylinderWrap]";
+                    else if (p.graspArchetype == GraspArchetype::TopPinch) archTag = " [TopPinch]";
+                    else archTag = " [HandleGrip]";
+                }
+                ImGui::Text("%s%s%s%s",
                             p.name.c_str(),
+                            archTag,
                             p.propEntityId != kInvalidEntityId ? " [Mesh]" : " [Proxy]",
                             p.attached ? " [Attached]" : "");
                 const bool posLocked = p.attached ||
@@ -2655,8 +2795,13 @@ void UserInterface::drawIKPanel(ModelAndInstanceData& modInstData)
                 {
                     IKJointLimit& lim = rig.JointLimits()[li];
                     ImGui::PushID(static_cast<int>(li));
-                    if (ImGui::TreeNode(lim.bone.c_str(), "%s (%s)", lim.bone.c_str(),
-                                        lim.type == IKLimitType::Hinge ? "Hinge" : "SwingTwist"))
+                    const bool limOpen = ImGui::TreeNode(lim.bone.c_str(), "%s (%s)", lim.bone.c_str(),
+                                                         lim.type == IKLimitType::Hinge ? "Hinge" : "SwingTwist");
+                    if (ImGui::IsItemHovered() && lim.nodeIndex >= 0)
+                    {
+                        mNextHoveredBone = lim.nodeIndex;
+                    }
+                    if (limOpen)
                     {
                         if (lim.type == IKLimitType::Hinge)
                         {
@@ -2679,7 +2824,7 @@ void UserInterface::drawIKPanel(ModelAndInstanceData& modInstData)
                             ImGui::SliderFloat("Twist Max", &lim.twistMaxDeg, 0.0f, 160.0f, "%.1f");
                         }
                         ImGui::SliderFloat("Stiffness", &lim.stiffness, 0.0f, 1.0f, "%.2f");
-                        ImGui::SliderFloat("Softness", &lim.softness, 0.0f, 1.0f, "%.2f");
+                        ImGui::SliderFloat("Softness", &lim.softness, 0.0f, kMaxJointLimitSoftness, "%.2f");
                         ImGui::TreePop();
                     }
                     ImGui::PopID();
@@ -2713,6 +2858,7 @@ void UserInterface::drawIKPanel(ModelAndInstanceData& modInstData)
             if (model.ReloadIKRig(err))
             {
                 mIKSystem->ResetRuntimeState();
+                s.footHeightOffset = model.GetIKRig().Metrics().footHeightOffset;
                 mIKStatus = "Reloaded .ik.json";
             }
             else
@@ -2737,6 +2883,1426 @@ void UserInterface::drawIKPanel(ModelAndInstanceData& modInstData)
         ImGui::TextDisabled("No character with .ik.json selected.");
     }
     ImGui::EndDisabled();
+}
+
+void UserInterface::drawSkeletonVisualizerWindow(ModelAndInstanceData& modInstData)
+{
+    ImGui::SetNextWindowSize(ImVec2(980.0f, 680.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Skeleton Visualizer (T-Pose)", &mShowSkeletonWindow))
+    {
+        ImGui::End();
+        return;
+    }
+
+    // Resolve target character: selected > followed > first skinned character with IKRig > first skinned character.
+    std::shared_ptr<ModelInstance> activeInst;
+    auto isSkinnedChar = [&](const std::shared_ptr<ModelInstance>& cand) -> bool
+    {
+        return cand && cand->GetModel() && !modInstData.IsStaticLayerModel(cand->GetModel().get()) &&
+               !cand->GetModel()->GetNodeList().empty() && !cand->GetModel()->GetBindPose().empty();
+    };
+    if (modInstData.miSelectedInstance >= 0 &&
+        modInstData.miSelectedInstance < static_cast<int>(modInstData.miModelInstances.size()))
+    {
+        const auto& cand = modInstData.miModelInstances[static_cast<size_t>(modInstData.miSelectedInstance)];
+        if (isSkinnedChar(cand))
+        {
+            activeInst = cand;
+        }
+    }
+    if (!activeInst && modInstData.miFollowInstance >= 0 &&
+        modInstData.miFollowInstance < static_cast<int>(modInstData.miModelInstances.size()))
+    {
+        const auto& cand = modInstData.miModelInstances[static_cast<size_t>(modInstData.miFollowInstance)];
+        if (isSkinnedChar(cand))
+        {
+            activeInst = cand;
+        }
+    }
+    if (!activeInst)
+    {
+        for (const auto& cand : modInstData.miModelInstances)
+        {
+            if (isSkinnedChar(cand) && cand->GetModel()->HasIKRig())
+            {
+                activeInst = cand;
+                break;
+            }
+        }
+    }
+    if (!activeInst)
+    {
+        for (const auto& cand : modInstData.miModelInstances)
+        {
+            if (isSkinnedChar(cand))
+            {
+                activeInst = cand;
+                break;
+            }
+        }
+    }
+
+    if (!activeInst)
+    {
+        ImGui::TextDisabled("No skinned character loaded in the scene.");
+        ImGui::End();
+        return;
+    }
+
+    Model& model = *activeInst->GetModel();
+    const auto& nodeList = model.GetNodeList();
+    const auto& parents = model.GetNodeParentIndices();
+    const auto& bindPose = model.GetBindPose();
+    const size_t nodeCount = std::min({nodeList.size(), parents.size(), bindPose.size()});
+    if (nodeCount == 0)
+    {
+        ImGui::TextDisabled("Character model has no skeleton nodes.");
+        ImGui::End();
+        return;
+    }
+
+    IKRuntimeSettings fallbackSettings;
+    IKRuntimeSettings& iks = mIKSystem != nullptr ? mIKSystem->GetSettings() : fallbackSettings;
+    IKRigAsset* rig = model.HasIKRig() ? &model.MutableIKRig() : nullptr;
+    if (mLastSkeletonModel != &model)
+    {
+        mLastSkeletonModel = &model;
+        iks.selectedBoneIndex = -1;
+    }
+
+    // Top bar
+    ImGui::Text("Character: Entity #%llu [%s] (%zu nodes)",
+                static_cast<unsigned long long>(activeInst->GetEntityId()),
+                ShortTierTag(activeInst->GetEffectiveEvalMode()),
+                nodeCount);
+    ImGui::SameLine();
+    ImGui::Checkbox("3D Skeleton##skv", &iks.showSkeleton3D);
+    ImGui::SameLine();
+    ImGui::Checkbox("X-Ray##skv", &iks.skeletonXRay);
+    ImGui::SameLine();
+    ImGui::Checkbox("Limits##skv", &iks.showLimits);
+    ImGui::SameLine();
+    ImGui::Checkbox("Focused Only##skv", &iks.showLimitsFocusedOnly);
+    ImGui::SameLine();
+    ImGui::Checkbox("Show Fingers##skv", &mSkeletonShowFingers);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Reset View"))
+    {
+        mSkeletonZoom = 1.0f;
+        mSkeletonPan = glm::vec2(0.0f);
+    }
+    if (iks.selectedBoneIndex >= 0)
+    {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Clear Sel"))
+        {
+            iks.selectedBoneIndex = -1;
+        }
+    }
+    ImGui::Separator();
+
+    // Compute T-Pose model-space joint positions from bindPose
+    std::vector<Transform> bindCopy = bindPose;
+    Pose bindView{bindCopy.data(), static_cast<uint32_t>(bindCopy.size())};
+    std::vector<glm::mat4> tposeGlobals;
+    ComputeModelSpaceGlobals(parents, bindPose, bindView, tposeGlobals);
+
+    auto toLowerStr = [](const std::string& in) -> std::string
+    {
+        std::string out = in;
+        for (char& c : out)
+        {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+        return out;
+    };
+    auto isFingerName = [&](const std::string& name) -> bool
+    {
+        const std::string lo = toLowerStr(name);
+        return lo.find("index") != std::string::npos ||
+               lo.find("middle") != std::string::npos ||
+               lo.find("ring") != std::string::npos ||
+               lo.find("pinky") != std::string::npos ||
+               lo.find("thumb") != std::string::npos ||
+               lo.find("finger") != std::string::npos;
+    };
+
+    std::vector<uint8_t> isTwist(nodeCount, 0);
+    std::vector<IKJointLimit*> limitByNode(nodeCount, nullptr);
+    if (rig != nullptr)
+    {
+        for (const IKTwistDriver& td : rig->TwistDrivers())
+        {
+            if (td.drivenNode >= 0 && static_cast<size_t>(td.drivenNode) < nodeCount)
+            {
+                isTwist[static_cast<size_t>(td.drivenNode)] = 1;
+            }
+        }
+        for (IKJointLimit& lim : rig->JointLimits())
+        {
+            if (lim.nodeIndex >= 0 && static_cast<size_t>(lim.nodeIndex) < nodeCount)
+            {
+                limitByNode[static_cast<size_t>(lim.nodeIndex)] = &lim;
+            }
+        }
+    }
+
+    // Determine anatomical front-view horizontal sign so *_l is on viewer's RIGHT, *_r on viewer's LEFT.
+    float xSign = 1.0f;
+    {
+        float xL = 0.0f, xR = 0.0f;
+        bool hasL = false, hasR = false;
+        for (size_t i = 0; i < nodeCount; ++i)
+        {
+            if (!nodeList[i]) continue;
+            const std::string lo = toLowerStr(nodeList[i]->GetNodeName());
+            if (!hasL && (lo == "upperarm_l" || lo == "hand_l"))
+            {
+                xL = tposeGlobals[i][3].x;
+                hasL = true;
+            }
+            if (!hasR && (lo == "upperarm_r" || lo == "hand_r"))
+            {
+                xR = tposeGlobals[i][3].x;
+                hasR = true;
+            }
+        }
+        if (hasL && hasR && xL < xR)
+        {
+            xSign = -1.0f;
+        }
+    }
+
+    const std::string searchLower = toLowerStr(std::string(mSkeletonSearch));
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float leftWidth = std::max(360.0f, avail.x * 0.57f);
+
+    // ---- LEFT PANE: 2D T-Pose Interactive Skeleton Canvas -------------------------------------------
+    ImGui::BeginChild("TPoseCanvasPane", ImVec2(leftWidth, avail.y), true,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    {
+        const ImVec2 canvasPos = ImGui::GetCursorScreenPos();
+        const ImVec2 canvasSize = ImGui::GetContentRegionAvail();
+        const ImVec2 canvasMax(canvasPos.x + canvasSize.x, canvasPos.y + canvasSize.y);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+
+        // Background + subtle grid
+        dl->AddRectFilled(canvasPos, canvasMax, IM_COL32(22, 25, 32, 255), 4.0f);
+        const float gridStep = 32.0f;
+        for (float gx = canvasPos.x + gridStep; gx < canvasMax.x; gx += gridStep)
+            dl->AddLine(ImVec2(gx, canvasPos.y), ImVec2(gx, canvasMax.y), IM_COL32(36, 42, 54, 140), 1.0f);
+        for (float gy = canvasPos.y + gridStep; gy < canvasMax.y; gy += gridStep)
+            dl->AddLine(ImVec2(canvasPos.x, gy), ImVec2(canvasMax.x, gy), IM_COL32(36, 42, 54, 140), 1.0f);
+
+        ImGui::InvisibleButton("##TPoseCanvasBtn", ImVec2(std::max(1.0f, canvasSize.x), std::max(1.0f, canvasSize.y)),
+                               ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
+        const bool canvasHovered = ImGui::IsItemHovered();
+        const ImGuiIO& io = ImGui::GetIO();
+        if (canvasHovered)
+        {
+            if (std::abs(io.MouseWheel) > 1e-4f)
+            {
+                mSkeletonZoom = std::clamp(mSkeletonZoom * (1.0f + io.MouseWheel * 0.12f), 0.5f, 4.5f);
+            }
+            if (ImGui::IsMouseDragging(ImGuiMouseButton_Right) || ImGui::IsMouseDragging(ImGuiMouseButton_Middle))
+            {
+                mSkeletonPan.x += io.MouseDelta.x;
+                mSkeletonPan.y += io.MouseDelta.y;
+            }
+        }
+
+        // Compute body bounding box in model (xSign * x, y)
+        float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
+        for (size_t i = 0; i < nodeCount; ++i)
+        {
+            if (!nodeList[i]) continue;
+            const glm::vec3 p = glm::vec3(tposeGlobals[i][3]);
+            const float px = p.x * xSign;
+            minX = std::min(minX, px);
+            maxX = std::max(maxX, px);
+            minY = std::min(minY, p.y);
+            maxY = std::max(maxY, p.y);
+        }
+        const float spanX = std::max(0.25f, maxX - minX);
+        const float spanY = std::max(0.25f, maxY - minY);
+        const float midX = 0.5f * (minX + maxX);
+        const float midY = 0.5f * (minY + maxY);
+
+        // Leave generous left/right columns for non-overlapping labels
+        const float usableW = std::max(80.0f, canvasSize.x * 0.44f);
+        const float usableH = std::max(80.0f, canvasSize.y * 0.84f);
+        const float baseScale = std::min(usableW / spanX, usableH / spanY) * mSkeletonZoom;
+        const ImVec2 center(canvasPos.x + canvasSize.x * 0.5f + mSkeletonPan.x,
+                            canvasPos.y + canvasSize.y * 0.52f + mSkeletonPan.y);
+
+        auto project = [&](size_t idx) -> ImVec2
+        {
+            const glm::vec3 p = glm::vec3(tposeGlobals[idx][3]);
+            const float sx = center.x + (p.x * xSign - midX) * baseScale;
+            const float sy = center.y - (p.y - midY) * baseScale;
+            return ImVec2(sx, sy);
+        };
+
+        std::vector<ImVec2> screenPts(nodeCount);
+        std::vector<uint8_t> isFinger(nodeCount, 0);
+        for (size_t i = 0; i < nodeCount; ++i)
+        {
+            screenPts[i] = project(i);
+            if (nodeList[i] && isFingerName(nodeList[i]->GetNodeName()))
+            {
+                isFinger[i] = 1;
+            }
+        }
+
+        dl->PushClipRect(canvasPos, canvasMax, true);
+
+        // Collect label candidates (all non-finger bones, or matching search)
+        struct LabelItem
+        {
+            int nodeIdx;
+            ImVec2 jointPos;
+            float labelY;
+            ImVec2 boxMin;
+            ImVec2 boxMax;
+            bool rightSide;
+        };
+        std::vector<LabelItem> leftLabels;
+        std::vector<LabelItem> rightLabels;
+        for (size_t i = 0; i < nodeCount; ++i)
+        {
+            if (!nodeList[i]) continue;
+            const std::string& name = nodeList[i]->GetNodeName();
+            if (!searchLower.empty())
+            {
+                if (toLowerStr(name).find(searchLower) == std::string::npos) continue;
+            }
+            else if (isFinger[i])
+            {
+                continue;
+            }
+            const ImVec2 pt = screenPts[i];
+            const bool rightSide = (pt.x > center.x + 1.5f) ||
+                                   (std::abs(pt.x - center.x) <= 1.5f && (i % 2 == 0));
+            LabelItem item{static_cast<int>(i), pt, pt.y, ImVec2(0, 0), ImVec2(0, 0), rightSide};
+            if (rightSide) rightLabels.push_back(item);
+            else leftLabels.push_back(item);
+        }
+
+        const float insetW = 165.0f;
+        const float insetH = 160.0f;
+        const ImVec2 rightHandBoxMin(canvasPos.x + 8.0f, canvasPos.y + 8.0f);
+        const ImVec2 rightHandBoxMax(canvasPos.x + 8.0f + insetW, canvasPos.y + 8.0f + insetH);
+        const ImVec2 leftHandBoxMin(canvasMax.x - 8.0f - insetW, canvasPos.y + 8.0f);
+        const ImVec2 leftHandBoxMax(canvasMax.x - 8.0f, canvasPos.y + 8.0f + insetH);
+
+        auto layoutColumn = [&](std::vector<LabelItem>& col, bool rightSide)
+        {
+            std::sort(col.begin(), col.end(), [](const LabelItem& a, const LabelItem& b)
+            {
+                return a.jointPos.y < b.jointPos.y;
+            });
+            const float lineH = ImGui::GetTextLineHeight() + 3.0f;
+            // Keep label columns below the magnified hand insets when Show Fingers is active.
+            const float topMargin = mSkeletonShowFingers ? (insetH + 18.0f) : 12.0f;
+            const float topLimit = canvasPos.y + topMargin + lineH * 0.5f;
+            const float botLimit = canvasMax.y - 24.0f - lineH * 0.5f;
+            for (size_t k = 0; k < col.size(); ++k)
+            {
+                col[k].labelY = std::clamp(col[k].labelY, topLimit, botLimit);
+                if (k > 0 && col[k].labelY < col[k - 1].labelY + lineH)
+                {
+                    col[k].labelY = col[k - 1].labelY + lineH;
+                }
+            }
+            if (!col.empty() && col.back().labelY > botLimit)
+            {
+                col.back().labelY = botLimit;
+                for (int k = static_cast<int>(col.size()) - 2; k >= 0; --k)
+                {
+                    if (col[static_cast<size_t>(k)].labelY > col[static_cast<size_t>(k + 1)].labelY - lineH)
+                    {
+                        col[static_cast<size_t>(k)].labelY = col[static_cast<size_t>(k + 1)].labelY - lineH;
+                    }
+                }
+            }
+            for (LabelItem& it : col)
+            {
+                const std::string& nm = nodeList[static_cast<size_t>(it.nodeIdx)]->GetNodeName();
+                const ImVec2 ts = ImGui::CalcTextSize(nm.c_str());
+                const float padX = 4.0f;
+                const float padY = 1.5f;
+                if (rightSide)
+                {
+                    const float rx = canvasMax.x - 8.0f;
+                    it.boxMax = ImVec2(rx, it.labelY + ts.y * 0.5f + padY);
+                    it.boxMin = ImVec2(rx - ts.x - padX * 2.0f, it.labelY - ts.y * 0.5f - padY);
+                }
+                else
+                {
+                    const float lx = canvasPos.x + 8.0f;
+                    it.boxMin = ImVec2(lx, it.labelY - ts.y * 0.5f - padY);
+                    it.boxMax = ImVec2(lx + ts.x + padX * 2.0f, it.labelY + ts.y * 0.5f + padY);
+                }
+            }
+        };
+        layoutColumn(leftLabels, false);
+        layoutColumn(rightLabels, true);
+
+        // Prepare hand inset node sets & projections up front so hit-testing intercepts clicks before main labels.
+        struct HandInsetData
+        {
+            const char* title = "";
+            ImVec2 boxMin{};
+            ImVec2 boxMax{};
+            std::vector<int> nodes;
+            std::vector<ImVec2> pts;
+        };
+        auto buildHandInset = [&](const char* title, const char* handKey, ImVec2 boxMin, ImVec2 boxMax) -> HandInsetData
+        {
+            HandInsetData out;
+            out.title = title;
+            out.boxMin = boxMin;
+            out.boxMax = boxMax;
+            int handIdx = -1;
+            for (size_t i = 0; i < nodeCount; ++i)
+            {
+                if (nodeList[i] && toLowerStr(nodeList[i]->GetNodeName()) == handKey)
+                {
+                    handIdx = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (handIdx < 0) return out;
+
+            out.nodes.push_back(handIdx);
+            for (size_t i = 0; i < nodeCount; ++i)
+            {
+                if (static_cast<int>(i) == handIdx) continue;
+                int cur = parents[i];
+                while (cur >= 0 && static_cast<size_t>(cur) < nodeCount)
+                {
+                    if (cur == handIdx)
+                    {
+                        out.nodes.push_back(static_cast<int>(i));
+                        break;
+                    }
+                    cur = parents[static_cast<size_t>(cur)];
+                }
+            }
+            if (out.nodes.size() <= 1)
+            {
+                out.nodes.clear();
+                return out;
+            }
+
+            float hMinX = 1e9f, hMaxX = -1e9f, hMinV = 1e9f, hMaxV = -1e9f;
+            float hMinZ = 1e9f, hMaxZ = -1e9f;
+            for (int ni : out.nodes)
+            {
+                const glm::vec3 p = glm::vec3(tposeGlobals[static_cast<size_t>(ni)][3]);
+                hMinX = std::min(hMinX, p.x * xSign);
+                hMaxX = std::max(hMaxX, p.x * xSign);
+                hMinV = std::min(hMinV, p.y);
+                hMaxV = std::max(hMaxV, p.y);
+                hMinZ = std::min(hMinZ, p.z);
+                hMaxZ = std::max(hMaxZ, p.z);
+            }
+            const bool useZ = (hMaxZ - hMinZ) > (hMaxV - hMinV);
+            const float vMin = useZ ? hMinZ : hMinV;
+            const float vMax = useZ ? hMaxZ : hMaxV;
+            const float sx = std::max(0.02f, hMaxX - hMinX);
+            const float sv = std::max(0.02f, vMax - vMin);
+            const float pad = 20.0f;
+            const float sc = std::min((boxMax.x - boxMin.x - pad * 2.0f) / sx,
+                                      (boxMax.y - boxMin.y - pad * 2.0f - 14.0f) / sv);
+            const ImVec2 hCenter(0.5f * (boxMin.x + boxMax.x), 0.5f * (boxMin.y + 16.0f + boxMax.y));
+            const float hxMid = 0.5f * (hMinX + hMaxX);
+            const float hvMid = 0.5f * (vMin + vMax);
+
+            out.pts.reserve(out.nodes.size());
+            for (int ni : out.nodes)
+            {
+                const glm::vec3 p = glm::vec3(tposeGlobals[static_cast<size_t>(ni)][3]);
+                const float v = useZ ? p.z : p.y;
+                out.pts.emplace_back(hCenter.x + (p.x * xSign - hxMid) * sc,
+                                     hCenter.y - (v - hvMid) * sc);
+            }
+            return out;
+        };
+
+        HandInsetData rightInset, leftInset;
+        if (mSkeletonShowFingers)
+        {
+            rightInset = buildHandInset("Right Hand (Fingers)", "hand_r", rightHandBoxMin, rightHandBoxMax);
+            leftInset = buildHandInset("Left Hand (Fingers)", "hand_l", leftHandBoxMin, leftHandBoxMax);
+        }
+
+        // Hit-test active hand insets FIRST (consuming clicks inside their bounds), then labels, then joint dots.
+        int canvasHoverBone = -1;
+        if (canvasHovered)
+        {
+            const ImVec2 mp = io.MousePos;
+            bool consumedByInset = false;
+            auto testInset = [&](const HandInsetData& in)
+            {
+                if (in.nodes.empty()) return;
+                if (mp.x >= in.boxMin.x && mp.x <= in.boxMax.x && mp.y >= in.boxMin.y && mp.y <= in.boxMax.y)
+                {
+                    consumedByInset = true;
+                    float bestD2 = 8.0f * 8.0f;
+                    for (size_t k = 0; k < in.nodes.size(); ++k)
+                    {
+                        const float dx = mp.x - in.pts[k].x;
+                        const float dy = mp.y - in.pts[k].y;
+                        if (dx * dx + dy * dy < bestD2)
+                        {
+                            bestD2 = dx * dx + dy * dy;
+                            canvasHoverBone = in.nodes[k];
+                        }
+                    }
+                }
+            };
+            if (mSkeletonShowFingers)
+            {
+                testInset(rightInset);
+                if (!consumedByInset) testInset(leftInset);
+            }
+            if (!consumedByInset)
+            {
+                auto testLabels = [&](const std::vector<LabelItem>& col)
+                {
+                    for (const LabelItem& it : col)
+                    {
+                        if (mp.x >= it.boxMin.x && mp.x <= it.boxMax.x &&
+                            mp.y >= it.boxMin.y && mp.y <= it.boxMax.y)
+                        {
+                            canvasHoverBone = it.nodeIdx;
+                            return;
+                        }
+                    }
+                };
+                testLabels(leftLabels);
+                if (canvasHoverBone < 0) testLabels(rightLabels);
+                if (canvasHoverBone < 0)
+                {
+                    float bestDist2 = 8.5f * 8.5f;
+                    for (size_t i = 0; i < nodeCount; ++i)
+                    {
+                        if (!nodeList[i]) continue;
+                        if (isFinger[i] && !mSkeletonShowFingers && searchLower.empty()) continue;
+                        const float dx = mp.x - screenPts[i].x;
+                        const float dy = mp.y - screenPts[i].y;
+                        const float d2 = dx * dx + dy * dy;
+                        if (d2 < bestDist2)
+                        {
+                            bestDist2 = d2;
+                            canvasHoverBone = static_cast<int>(i);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (canvasHoverBone >= 0)
+        {
+            mNextHoveredBone = canvasHoverBone;
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            {
+                iks.selectedBoneIndex = canvasHoverBone;
+            }
+        }
+        // Zero-frame-lag when hovering canvas directly; falls back to last frame's hover when hovering BoneListScroll / drawIKPanel.
+        const int displayHoverBone = canvasHovered ? canvasHoverBone : iks.hoveredBoneIndex;
+
+        // Draw skeleton bone segments
+        for (size_t i = 0; i < nodeCount; ++i)
+        {
+            const int pIdx = parents[i];
+            if (pIdx < 0 || static_cast<size_t>(pIdx) >= nodeCount) continue;
+            const bool touchesHov = (static_cast<int>(i) == displayHoverBone || pIdx == displayHoverBone);
+            const bool touchesSel = (static_cast<int>(i) == iks.selectedBoneIndex || pIdx == iks.selectedBoneIndex);
+            ImU32 segCol = isFinger[i] ? IM_COL32(70, 155, 190, 125)
+                                       : (isTwist[i] ? IM_COL32(255, 190, 50, 245) : IM_COL32(75, 215, 255, 225));
+            float width = isFinger[i] ? 1.2f : (isTwist[i] ? 2.6f : 2.1f);
+            if (touchesSel)
+            {
+                segCol = IM_COL32(255, 95, 225, 255);
+                width = 3.2f;
+            }
+            if (touchesHov)
+            {
+                segCol = IM_COL32(255, 245, 70, 255);
+                width = 3.6f;
+            }
+            dl->AddLine(screenPts[static_cast<size_t>(pIdx)], screenPts[i], segCol, width);
+        }
+
+        // Draw joint dots
+        for (size_t i = 0; i < nodeCount; ++i)
+        {
+            if (!nodeList[i]) continue;
+            const bool isHov = (static_cast<int>(i) == displayHoverBone);
+            const bool isSel = (static_cast<int>(i) == iks.selectedBoneIndex);
+            ImU32 dotCol = isTwist[i] ? IM_COL32(255, 200, 60, 255)
+                                      : (limitByNode[i] != nullptr ? IM_COL32(110, 245, 185, 240)
+                                                                   : IM_COL32(130, 215, 255, 220));
+            float radius = isFinger[i] ? 2.2f : (isTwist[i] ? 4.4f : 3.6f);
+            if (isSel)
+            {
+                dotCol = IM_COL32(255, 95, 225, 255);
+                radius = 6.0f;
+            }
+            if (isHov)
+            {
+                dotCol = IM_COL32(255, 245, 70, 255);
+                radius = 6.5f;
+            }
+            dl->AddCircleFilled(screenPts[i], radius, dotCol);
+            if (isHov || isSel)
+            {
+                dl->AddCircle(screenPts[i], radius + 3.0f, dotCol, 16, 1.8f);
+            }
+        }
+
+        // Draw leader lines & non-overlapping labels
+        auto drawLabels = [&](const std::vector<LabelItem>& col, bool rightSide)
+        {
+            for (const LabelItem& it : col)
+            {
+                const int ni = it.nodeIdx;
+                const bool isHov = (ni == displayHoverBone);
+                const bool isSel = (ni == iks.selectedBoneIndex);
+                const bool tw = isTwist[static_cast<size_t>(ni)] != 0;
+                const bool hasLim = limitByNode[static_cast<size_t>(ni)] != nullptr;
+
+                const ImVec2 edgePt(rightSide ? it.boxMin.x : it.boxMax.x, it.labelY);
+                const ImVec2 elbowPt(rightSide ? (it.boxMin.x - 10.0f) : (it.boxMax.x + 10.0f), it.labelY);
+                const ImU32 lineCol = isHov ? IM_COL32(255, 245, 70, 255)
+                                            : (isSel ? IM_COL32(255, 95, 225, 240)
+                                                     : (tw ? IM_COL32(225, 175, 55, 150) : IM_COL32(110, 130, 160, 120)));
+                dl->AddLine(it.jointPos, elbowPt, lineCol, (isHov || isSel) ? 2.0f : 1.0f);
+                dl->AddLine(elbowPt, edgePt, lineCol, (isHov || isSel) ? 2.0f : 1.0f);
+
+                const ImU32 bgCol = isHov ? IM_COL32(85, 75, 20, 245)
+                                          : (isSel ? IM_COL32(75, 25, 70, 235) : IM_COL32(26, 31, 42, 215));
+                const ImU32 borderCol = isHov ? IM_COL32(255, 245, 70, 255)
+                                              : (isSel ? IM_COL32(255, 95, 225, 245)
+                                                       : (tw ? IM_COL32(240, 180, 45, 190)
+                                                             : (hasLim ? IM_COL32(85, 195, 145, 160) : IM_COL32(65, 80, 105, 150))));
+                const ImU32 txtCol = isHov ? IM_COL32(255, 250, 160, 255)
+                                           : (tw ? IM_COL32(255, 210, 95, 255) : IM_COL32(220, 232, 245, 245));
+
+                dl->AddRectFilled(it.boxMin, it.boxMax, bgCol, 3.0f);
+                dl->AddRect(it.boxMin, it.boxMax, borderCol, 3.0f, 0, (isHov || isSel) ? 1.6f : 1.0f);
+                dl->AddText(ImVec2(it.boxMin.x + 4.0f, it.boxMin.y + 1.5f), txtCol,
+                            nodeList[static_cast<size_t>(ni)]->GetNodeName().c_str());
+            }
+        };
+        drawLabels(leftLabels, false);
+        drawLabels(rightLabels, true);
+
+        auto renderHandInset = [&](const HandInsetData& in)
+        {
+            if (in.nodes.empty()) return;
+            dl->AddRectFilled(in.boxMin, in.boxMax, IM_COL32(16, 20, 28, 238), 4.0f);
+            dl->AddRect(in.boxMin, in.boxMax, IM_COL32(95, 130, 175, 220), 4.0f, 0, 1.2f);
+            dl->AddText(ImVec2(in.boxMin.x + 6.0f, in.boxMin.y + 4.0f), IM_COL32(200, 220, 255, 255), in.title);
+
+            for (size_t k = 0; k < in.nodes.size(); ++k)
+            {
+                const int ni = in.nodes[k];
+                const int pIdx = parents[static_cast<size_t>(ni)];
+                auto pIt = std::find(in.nodes.begin(), in.nodes.end(), pIdx);
+                if (pIt != in.nodes.end())
+                {
+                    const size_t pk = static_cast<size_t>(pIt - in.nodes.begin());
+                    const bool hi = (ni == displayHoverBone || ni == iks.selectedBoneIndex);
+                    dl->AddLine(in.pts[pk], in.pts[k],
+                                hi ? IM_COL32(255, 240, 60, 255) : IM_COL32(90, 210, 255, 220),
+                                hi ? 2.5f : 1.6f);
+                }
+            }
+            for (size_t k = 0; k < in.nodes.size(); ++k)
+            {
+                const int ni = in.nodes[k];
+                const bool isHov = (ni == displayHoverBone);
+                const bool isSel = (ni == iks.selectedBoneIndex);
+                const ImU32 col = isHov ? IM_COL32(255, 245, 60, 255)
+                                        : (isSel ? IM_COL32(255, 90, 220, 255) : IM_COL32(150, 235, 255, 235));
+                dl->AddCircleFilled(in.pts[k], (isHov || isSel) ? 4.5f : 3.0f, col);
+                if (isHov && nodeList[static_cast<size_t>(ni)])
+                {
+                    dl->AddText(ImVec2(in.boxMin.x + 6.0f, in.boxMax.y - 16.0f), IM_COL32(255, 245, 110, 255),
+                                nodeList[static_cast<size_t>(ni)]->GetNodeName().c_str());
+                }
+            }
+        };
+        if (mSkeletonShowFingers)
+        {
+            renderHandInset(rightInset);
+            renderHandInset(leftInset);
+        }
+
+        // Bottom legend
+        dl->AddText(ImVec2(canvasPos.x + 10.0f, canvasMax.y - 18.0f), IM_COL32(150, 170, 195, 215),
+                    "Cyan=Bone | Amber=Twist | GreenDot=Limited | Wheel=Zoom | RMB=Pan | Hover=3D Highlight | Click=Lock");
+
+        dl->PopClipRect();
+    }
+    ImGui::EndChild();
+
+    ImGui::SameLine();
+
+    // ---- RIGHT PANE: 2D Swing/Twist Live Gauge + Bone Inspector + Searchable Bone Tree --------------
+    ImGui::BeginChild("BoneInspectorPane", ImVec2(0.0f, avail.y), true);
+    {
+        const int inspectorHover = (mNextHoveredBone >= 0) ? mNextHoveredBone : iks.hoveredBoneIndex;
+        const int focusBone = (inspectorHover >= 0) ? inspectorHover : iks.selectedBoneIndex;
+        const bool hasLiveCpuPose = EvalModeIsCpuAuthoritative(activeInst->GetEffectiveEvalMode()) &&
+                                    activeInst->HasCleanCpuPose();
+        const std::vector<Transform>& livePose = hasLiveCpuPose ? activeInst->EnsureCpuPose() : bindPose;
+
+        if (focusBone >= 0 && static_cast<size_t>(focusBone) < nodeCount && nodeList[static_cast<size_t>(focusBone)])
+        {
+            const size_t fi = static_cast<size_t>(focusBone);
+            const std::string& boneName = nodeList[fi]->GetNodeName();
+            const int pIdx = parents[fi];
+            const char* parentName = (pIdx >= 0 && static_cast<size_t>(pIdx) < nodeCount && nodeList[static_cast<size_t>(pIdx)])
+                                             ? nodeList[static_cast<size_t>(pIdx)]->GetNodeName().c_str()
+                                             : "(root)";
+
+            ImGui::TextColored(ImVec4(1.0f, 0.92f, 0.35f, 1.0f), "%s", boneName.c_str());
+            ImGui::SameLine();
+            ImGui::TextDisabled("[#%d]  parent: %s", focusBone, parentName);
+
+            if (!hasLiveCpuPose)
+            {
+                ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.30f, 1.0f),
+                                   "B/C-tier GPU pose (showing bind pose; switch to A-tier for live needles)");
+            }
+
+            const Transform& curT = livePose[fi];
+            const Transform& restT = bindPose[fi];
+            glm::quat qDelta = glm::normalize(glm::inverse(restT.R) * curT.R);
+            if (qDelta.w < 0.0f) qDelta = -qDelta;
+            const glm::vec3 eulerDeg = glm::degrees(glm::eulerAngles(qDelta));
+            ImGui::TextDisabled("Delta Euler: (%.1f, %.1f, %.1f) deg | Local Pos: (%.3f, %.3f, %.3f)",
+                                eulerDeg.x, eulerDeg.y, eulerDeg.z, curT.T.x, curT.T.y, curT.T.z);
+
+            // Twist driver badge
+            if (rig != nullptr)
+            {
+                for (const IKTwistDriver& td : rig->TwistDrivers())
+                {
+                    if (td.drivenNode == focusBone)
+                    {
+                        ImGui::TextColored(ImVec4(1.0f, 0.80f, 0.25f, 1.0f),
+                                           "Twist Bone: driven by %s (ratio %.2f)",
+                                           td.sourceBone.c_str(), td.ratio);
+                    }
+                }
+                std::string chainList;
+                for (const IKChainDesc& ch : rig->Chains())
+                {
+                    if (std::find(ch.nodeIndices.begin(), ch.nodeIndices.end(), focusBone) != ch.nodeIndices.end())
+                    {
+                        if (!chainList.empty()) chainList += ", ";
+                        chainList += ch.name;
+                    }
+                }
+                if (!chainList.empty())
+                {
+                    ImGui::TextDisabled("IK Chains: %s", chainList.c_str());
+                }
+            }
+
+            // Embedded 2D Swing / Twist / Hinge Live Gauge + Direct Limit Sliders
+            if (IKJointLimit* lim = limitByNode[fi])
+            {
+                ImGui::SeparatorText("2D Joint Limit Gauge (Live)");
+                const float kPi = 3.14159265359f;
+                const float kRadToDeg = 180.0f / kPi;
+                const float soft = std::clamp(lim->softness, 0.0f, kMaxJointLimitSoftness);
+
+                if (lim->type == IKLimitType::Hinge)
+                {
+                    const glm::vec3 axis = glm::length(lim->hingeAxis) > 1e-4f
+                                                   ? glm::normalize(lim->hingeAxis)
+                                                   : glm::vec3(1.0f, 0.0f, 0.0f);
+                    glm::quat qSwing, qTwist;
+                    float angRad = 0.0f;
+                    DecomposeSwingTwist(qDelta, axis, qSwing, qTwist, angRad);
+                    float angDeg = angRad * kRadToDeg;
+                    while (angDeg > 180.0f) angDeg -= 360.0f;
+                    while (angDeg < -180.0f) angDeg += 360.0f;
+
+                    const ImVec2 gSize(180.0f, 150.0f);
+                    const ImVec2 gPos = ImGui::GetCursorScreenPos();
+                    ImGui::InvisibleButton("##HingeGauge", gSize);
+                    ImDrawList* dl = ImGui::GetWindowDrawList();
+                    dl->AddRectFilled(gPos, ImVec2(gPos.x + gSize.x, gPos.y + gSize.y), IM_COL32(20, 24, 32, 255), 4.0f);
+                    dl->AddRect(gPos, ImVec2(gPos.x + gSize.x, gPos.y + gSize.y), IM_COL32(70, 82, 102, 200), 4.0f);
+
+                    const ImVec2 c(gPos.x + gSize.x * 0.5f, gPos.y + gSize.y * 0.55f);
+                    const float R = 52.0f;
+                    dl->AddCircle(c, R, IM_COL32(60, 72, 92, 180), 36, 1.0f);
+
+                    // Fan from minAngleDeg to maxAngleDeg (0 deg at top, clockwise positive)
+                    const int segs = 32;
+                    for (int s = 0; s < segs; ++s)
+                    {
+                        const float a0 = glm::radians(glm::mix(lim->minAngleDeg, lim->maxAngleDeg, static_cast<float>(s) / segs)) - kPi * 0.5f;
+                        const float a1 = glm::radians(glm::mix(lim->minAngleDeg, lim->maxAngleDeg, static_cast<float>(s + 1) / segs)) - kPi * 0.5f;
+                        const ImVec2 p0(c.x + std::cos(a0) * R, c.y + std::sin(a0) * R);
+                        const ImVec2 p1(c.x + std::cos(a1) * R, c.y + std::sin(a1) * R);
+                        dl->AddTriangleFilled(c, p0, p1, IM_COL32(255, 220, 60, 55));
+                        dl->AddLine(p0, p1, IM_COL32(255, 220, 60, 230), 2.0f);
+                    }
+                    // 0-deg reference tick
+                    dl->AddLine(c, ImVec2(c.x, c.y - R - 4.0f), IM_COL32(180, 195, 215, 180), 1.0f);
+                    // Live needle (matches IKSystem::BuildDebugLines caution thresholds)
+                    const float curA = glm::radians(angDeg) - kPi * 0.5f;
+                    const float span = std::max(1.0f, lim->maxAngleDeg - lim->minAngleDeg);
+                    const float softMarginDeg = soft * 0.5f * span;
+                    const bool atLim = (angDeg <= lim->minAngleDeg + 0.5f || angDeg >= lim->maxAngleDeg - 0.5f);
+                    const bool inSoft = (!atLim) && (soft > 1e-4f) &&
+                                        (angDeg >= lim->maxAngleDeg - softMarginDeg ||
+                                         (lim->minAngleDeg < -0.1f && angDeg <= lim->minAngleDeg + softMarginDeg));
+                    const ImU32 nCol = atLim ? IM_COL32(255, 70, 70, 255)
+                                             : (inSoft ? IM_COL32(255, 220, 55, 255)
+                                                       : IM_COL32(75, 245, 110, 255));
+                    dl->AddLine(c, ImVec2(c.x + std::cos(curA) * (R * 1.05f), c.y + std::sin(curA) * (R * 1.05f)), nCol, 2.8f);
+                    dl->AddCircleFilled(c, 3.5f, nCol);
+
+                    char buf[64];
+                    std::snprintf(buf, sizeof(buf), "Hinge: %.1f deg [%.0f, %.0f]", angDeg, lim->minAngleDeg, lim->maxAngleDeg);
+                    dl->AddText(ImVec2(gPos.x + 8.0f, gPos.y + gSize.y - 18.0f), IM_COL32(220, 232, 245, 240), buf);
+                }
+                else
+                {
+                    const glm::vec3 tAxis = glm::length(lim->twistAxis) > 1e-4f
+                                                    ? glm::normalize(lim->twistAxis)
+                                                    : glm::vec3(0.0f, 1.0f, 0.0f);
+                    glm::vec3 xAxis = glm::vec3(1.0f, 0.0f, 0.0f);
+                    if (std::abs(glm::dot(xAxis, tAxis)) > 0.9f) xAxis = glm::vec3(0.0f, 0.0f, 1.0f);
+                    xAxis = glm::normalize(xAxis - tAxis * glm::dot(xAxis, tAxis));
+                    const glm::vec3 zAxis = glm::normalize(glm::cross(xAxis, tAxis));
+
+                    glm::quat qSwing, qTwist;
+                    float twistRad = 0.0f;
+                    DecomposeSwingTwist(qDelta, tAxis, qSwing, qTwist, twistRad);
+                    float twistDeg = twistRad * kRadToDeg;
+                    while (twistDeg > 180.0f) twistDeg -= 360.0f;
+                    while (twistDeg < -180.0f) twistDeg += 360.0f;
+
+                    glm::vec3 sv(qSwing.x, qSwing.y, qSwing.z);
+                    const float slen = glm::length(sv);
+                    float sxDeg = 0.0f, szDeg = 0.0f;
+                    if (slen > 1e-5f)
+                    {
+                        const float sAng = 2.0f * std::atan2(slen, qSwing.w) * kRadToDeg;
+                        const glm::vec3 sVec = (sv / slen) * sAng;
+                        sxDeg = glm::dot(sVec, xAxis);
+                        szDeg = glm::dot(sVec, zAxis);
+                    }
+                    const float lx = std::max(1.0f, sxDeg >= 0.0f ? lim->swingPosXDeg : lim->swingNegXDeg);
+                    const float lz = std::max(1.0f, szDeg >= 0.0f ? lim->swingPosZDeg : lim->swingNegZDeg);
+                    const float u = std::sqrt((sxDeg / lx) * (sxDeg / lx) + (szDeg / lz) * (szDeg / lz));
+
+                    const float gaugeW = std::max(135.0f, (ImGui::GetContentRegionAvail().x - 10.0f) * 0.5f);
+                    const float gaugeH = 158.0f;
+
+                    // (a) 2D 4-Quadrant Swing Ellipse Gauge
+                    {
+                        const ImVec2 gPos = ImGui::GetCursorScreenPos();
+                        ImGui::InvisibleButton("##SwingGauge", ImVec2(gaugeW, gaugeH));
+                        ImDrawList* dl = ImGui::GetWindowDrawList();
+                        dl->AddRectFilled(gPos, ImVec2(gPos.x + gaugeW, gPos.y + gaugeH), IM_COL32(20, 24, 32, 255), 4.0f);
+                        dl->AddRect(gPos, ImVec2(gPos.x + gaugeW, gPos.y + gaugeH), IM_COL32(70, 82, 102, 200), 4.0f);
+
+                        const ImVec2 c(gPos.x + gaugeW * 0.5f, gPos.y + gaugeH * 0.47f);
+                        const float maxSpanDeg = std::max({35.0f, lim->swingPosXDeg, lim->swingNegXDeg,
+                                                           lim->swingPosZDeg, lim->swingNegZDeg,
+                                                           std::abs(sxDeg), std::abs(szDeg)}) * 1.15f;
+                        const float R = std::min(gaugeW, gaugeH - 28.0f) * 0.42f;
+                        const float degToPx = R / maxSpanDeg;
+
+                        // Crosshairs & axis labels
+                        dl->AddLine(ImVec2(c.x - R - 4, c.y), ImVec2(c.x + R + 4, c.y), IM_COL32(65, 78, 98, 170), 1.0f);
+                        dl->AddLine(ImVec2(c.x, c.y - R - 4), ImVec2(c.x, c.y + R + 4), IM_COL32(65, 78, 98, 170), 1.0f);
+                        dl->AddText(ImVec2(c.x + R - 10, c.y + 2), IM_COL32(255, 110, 90, 200), "+X");
+                        dl->AddText(ImVec2(c.x - R - 6, c.y + 2), IM_COL32(255, 150, 90, 200), "-X");
+                        dl->AddText(ImVec2(c.x + 3, c.y - R - 6), IM_COL32(100, 175, 255, 200), "+Z");
+                        dl->AddText(ImVec2(c.x + 3, c.y + R - 8), IM_COL32(120, 210, 255, 200), "-Z");
+
+                        // 4-quadrant outer ellipse + inner softness ellipse
+                        const int segs = 48;
+                        ImVec2 prevOuter, prevInner;
+                        for (int s = 0; s <= segs; ++s)
+                        {
+                            const float phi = (static_cast<float>(s) / segs) * 2.0f * kPi;
+                            const float cp = std::cos(phi);
+                            const float sp = std::sin(phi);
+                            const float ex = cp * (cp >= 0.0f ? lim->swingPosXDeg : lim->swingNegXDeg);
+                            const float ez = sp * (sp >= 0.0f ? lim->swingPosZDeg : lim->swingNegZDeg);
+                            const ImVec2 ptO(c.x + ex * degToPx, c.y - ez * degToPx);
+                            const ImVec2 ptI(c.x + ex * (1.0f - soft) * degToPx, c.y - ez * (1.0f - soft) * degToPx);
+                            if (s > 0)
+                            {
+                                dl->AddTriangleFilled(c, prevOuter, ptO, IM_COL32(255, 150, 50, 38));
+                                dl->AddLine(prevOuter, ptO, IM_COL32(255, 150, 50, 235), 2.0f);
+                                if (soft > 0.01f)
+                                {
+                                    dl->AddLine(prevInner, ptI, IM_COL32(255, 225, 110, 140), 1.0f);
+                                }
+                            }
+                            prevOuter = ptO;
+                            prevInner = ptI;
+                        }
+
+                        // Live dot (matches IKSystem::BuildDebugLines thresholds: >=0.98 red, >=1-soft amber)
+                        const ImVec2 livePt(c.x + sxDeg * degToPx, c.y - szDeg * degToPx);
+                        const ImU32 dCol = (u >= 0.98f) ? IM_COL32(255, 70, 70, 255)
+                                                        : ((soft > 1e-4f && u >= 1.0f - soft) ? IM_COL32(255, 220, 55, 255)
+                                                                                              : IM_COL32(75, 245, 110, 255));
+                        dl->AddLine(c, livePt, dCol, 1.8f);
+                        dl->AddCircleFilled(livePt, 4.5f, dCol);
+
+                        char buf[64];
+                        std::snprintf(buf, sizeof(buf), "Swing X:%.0f Z:%.0f (%.0f%%)", sxDeg, szDeg, u * 100.0f);
+                        dl->AddText(ImVec2(gPos.x + 6.0f, gPos.y + gaugeH - 17.0f), IM_COL32(220, 232, 245, 240), buf);
+                    }
+
+                    ImGui::SameLine();
+
+                    // (b) 2D Twist Fan Gauge
+                    {
+                        const ImVec2 gPos = ImGui::GetCursorScreenPos();
+                        ImGui::InvisibleButton("##TwistGauge", ImVec2(gaugeW, gaugeH));
+                        ImDrawList* dl = ImGui::GetWindowDrawList();
+                        dl->AddRectFilled(gPos, ImVec2(gPos.x + gaugeW, gPos.y + gaugeH), IM_COL32(20, 24, 32, 255), 4.0f);
+                        dl->AddRect(gPos, ImVec2(gPos.x + gaugeW, gPos.y + gaugeH), IM_COL32(70, 82, 102, 200), 4.0f);
+
+                        const ImVec2 c(gPos.x + gaugeW * 0.5f, gPos.y + gaugeH * 0.47f);
+                        const float R = std::min(gaugeW, gaugeH - 28.0f) * 0.42f;
+                        dl->AddCircle(c, R, IM_COL32(60, 72, 92, 180), 36, 1.0f);
+
+                        const int segs = 32;
+                        for (int s = 0; s < segs; ++s)
+                        {
+                            const float a0 = glm::radians(glm::mix(lim->twistMinDeg, lim->twistMaxDeg, static_cast<float>(s) / segs)) - kPi * 0.5f;
+                            const float a1 = glm::radians(glm::mix(lim->twistMinDeg, lim->twistMaxDeg, static_cast<float>(s + 1) / segs)) - kPi * 0.5f;
+                            const ImVec2 p0(c.x + std::cos(a0) * R, c.y + std::sin(a0) * R);
+                            const ImVec2 p1(c.x + std::cos(a1) * R, c.y + std::sin(a1) * R);
+                            dl->AddTriangleFilled(c, p0, p1, IM_COL32(190, 85, 255, 58));
+                            dl->AddLine(p0, p1, IM_COL32(195, 95, 255, 235), 2.0f);
+                        }
+                        dl->AddLine(c, ImVec2(c.x, c.y - R - 4.0f), IM_COL32(180, 195, 215, 180), 1.0f);
+
+                        const float curA = glm::radians(twistDeg) - kPi * 0.5f;
+                        const float span = std::max(1.0f, lim->twistMaxDeg - lim->twistMinDeg);
+                        const float twSoftDeg = soft * 0.5f * span;
+                        const bool twAtLim = (twistDeg <= lim->twistMinDeg + 0.5f || twistDeg >= lim->twistMaxDeg - 0.5f);
+                        const bool twInSoft = (!twAtLim) && (soft > 1e-4f) &&
+                                              (twistDeg >= lim->twistMaxDeg - twSoftDeg || twistDeg <= lim->twistMinDeg + twSoftDeg);
+                        const ImU32 nCol = twAtLim ? IM_COL32(255, 70, 70, 255)
+                                                   : (twInSoft ? IM_COL32(255, 220, 55, 255)
+                                                               : IM_COL32(80, 235, 255, 255));
+                        dl->AddLine(c, ImVec2(c.x + std::cos(curA) * (R * 1.05f), c.y + std::sin(curA) * (R * 1.05f)), nCol, 2.8f);
+                        dl->AddCircleFilled(c, 3.5f, nCol);
+
+                        char buf[64];
+                        std::snprintf(buf, sizeof(buf), "Twist: %.0f [%.0f, %.0f]", twistDeg, lim->twistMinDeg, lim->twistMaxDeg);
+                        dl->AddText(ImVec2(gPos.x + 6.0f, gPos.y + gaugeH - 17.0f), IM_COL32(220, 232, 245, 240), buf);
+                    }
+                }
+
+                // Inline live sliders for the focused joint limit
+                ImGui::PushID(focusBone);
+                if (lim->type == IKLimitType::Hinge)
+                {
+                    if (ImGui::SliderFloat("Min Deg##skl", &lim->minAngleDeg, -180.0f, 180.0f, "%.1f"))
+                        lim->maxAngleDeg = std::max(lim->maxAngleDeg, lim->minAngleDeg);
+                    if (ImGui::SliderFloat("Max Deg##skl", &lim->maxAngleDeg, -180.0f, 180.0f, "%.1f"))
+                        lim->minAngleDeg = std::min(lim->minAngleDeg, lim->maxAngleDeg);
+                }
+                else
+                {
+                    ImGui::SliderFloat("Swing +X##skl", &lim->swingPosXDeg, 0.0f, 160.0f, "%.1f");
+                    ImGui::SliderFloat("Swing -X##skl", &lim->swingNegXDeg, 0.0f, 160.0f, "%.1f");
+                    ImGui::SliderFloat("Swing +Z##skl", &lim->swingPosZDeg, 0.0f, 160.0f, "%.1f");
+                    ImGui::SliderFloat("Swing -Z##skl", &lim->swingNegZDeg, 0.0f, 160.0f, "%.1f");
+                    ImGui::SliderFloat("Twist Min##skl", &lim->twistMinDeg, -160.0f, 0.0f, "%.1f");
+                    ImGui::SliderFloat("Twist Max##skl", &lim->twistMaxDeg, 0.0f, 160.0f, "%.1f");
+                }
+                ImGui::SliderFloat("Softness##skl", &lim->softness, 0.0f, kMaxJointLimitSoftness, "%.2f");
+                ImGui::SliderFloat("Stiffness##skl", &lim->stiffness, 0.0f, 1.0f, "%.2f");
+                ImGui::PopID();
+            }
+            else
+            {
+                ImGui::TextDisabled("No IK joint limit authored on this bone.");
+            }
+        }
+        else
+        {
+            ImGui::TextDisabled("Hover or click any bone on the T-Pose diagram or list below.");
+            ImGui::TextDisabled("Hovering immediately highlights that bone in the 3D viewport.");
+        }
+
+        ImGui::SeparatorText("Bone List (Hover -> 3D Highlight)");
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputTextWithHint("##BoneSearch", "Filter bones (e.g. twist, thigh, hand, spine)...",
+                                 mSkeletonSearch, sizeof(mSkeletonSearch));
+
+        ImGui::BeginChild("BoneListScroll", ImVec2(0.0f, 0.0f), false);
+        for (size_t i = 0; i < nodeCount; ++i)
+        {
+            if (!nodeList[i]) continue;
+            const std::string& nm = nodeList[i]->GetNodeName();
+            if (!searchLower.empty() && toLowerStr(nm).find(searchLower) == std::string::npos)
+            {
+                continue;
+            }
+            const bool isSel = (iks.selectedBoneIndex == static_cast<int>(i));
+            std::string rowLabel = nm;
+            if (isTwist[i]) rowLabel += "  [Twist]";
+            if (limitByNode[i] != nullptr)
+            {
+                rowLabel += (limitByNode[i]->type == IKLimitType::Hinge) ? "  [Hinge]" : "  [SwingTwist]";
+            }
+            rowLabel += "##bn" + std::to_string(i);
+
+            if (isTwist[i])
+            {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.82f, 0.30f, 1.0f));
+            }
+            if (ImGui::Selectable(rowLabel.c_str(), isSel))
+            {
+                iks.selectedBoneIndex = static_cast<int>(i);
+            }
+            if (isTwist[i])
+            {
+                ImGui::PopStyleColor();
+            }
+            if (ImGui::IsItemHovered())
+            {
+                mNextHoveredBone = static_cast<int>(i);
+            }
+        }
+        ImGui::EndChild();
+    }
+    ImGui::EndChild();
+
+    ImGui::End();
+}
+
+void UserInterface::drawGhostReplayWindow(ModelAndInstanceData&)
+{
+    ImGui::SetNextWindowSize(ImVec2(430.0f, 640.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Ghost & Replay Analyzer", &mShowGhostReplayWindow))
+    {
+        ImGui::End();
+        return;
+    }
+
+    if (mGhostReplay == nullptr)
+    {
+        ImGui::TextDisabled("GhostReplaySystem is not attached.");
+        ImGui::End();
+        return;
+    }
+
+    GhostVisualSettings& cfg = mGhostReplay->Settings();
+    const ReplayMode mode = mGhostReplay->Mode();
+
+    const char* modeLabel = "IDLE";
+    ImVec4 modeColor(0.65f, 0.70f, 0.78f, 1.0f);
+    if (mode == ReplayMode::Recording)
+    {
+        modeLabel = "RECORDING";
+        modeColor = ImVec4(1.0f, 0.25f, 0.22f, 1.0f);
+    }
+    else if (mode == ReplayMode::Replaying)
+    {
+        modeLabel = "REPLAYING";
+        modeColor = ImVec4(0.20f, 0.88f, 1.0f, 1.0f);
+    }
+    else if (mode == ReplayMode::Frozen)
+    {
+        modeLabel = "FROZEN (INSPECT)";
+        modeColor = ImVec4(1.0f, 0.85f, 0.25f, 1.0f);
+    }
+
+    ImGui::TextColored(modeColor, "State: %s", modeLabel);
+    ImGui::SameLine();
+    ImGui::TextDisabled("| Active: %d f  Rolling: %d f  Baseline: %d f",
+                        mGhostReplay->ActivePoses().FrameCount(),
+                        mGhostReplay->RollingPoses().FrameCount(),
+                        mGhostReplay->BaselinePoses().FrameCount());
+    if (!mGhostStatus.empty())
+    {
+        ImGui::TextWrapped("%s", mGhostStatus.c_str());
+    }
+
+    ImGui::Separator();
+    if (ImGui::CollapsingHeader("Record / Replay / Instant Replay", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        ImGui::InputText("Clip Name", mReplayNameBuf, sizeof(mReplayNameBuf));
+
+        if (mode != ReplayMode::Recording)
+        {
+            if (ImGui::Button("Record") && mGhostReplayHooks.startRecording)
+            {
+                mGhostReplayHooks.startRecording(mReplayNameBuf, mGhostStatus);
+            }
+        }
+        else
+        {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.16f, 0.16f, 1.0f));
+            if (ImGui::Button("Stop Rec") && mGhostReplayHooks.stopRecording)
+            {
+                mGhostReplayHooks.stopRecording(mGhostStatus);
+            }
+            ImGui::PopStyleColor();
+        }
+
+        ImGui::SameLine();
+        if (mode != ReplayMode::Replaying)
+        {
+            ImGui::BeginDisabled(!mGhostReplay->HasActiveClip() || mode == ReplayMode::Recording);
+            if (ImGui::Button("Replay") && mGhostReplayHooks.startReplay)
+            {
+                mGhostReplayHooks.startReplay(mGhostStatus);
+            }
+            ImGui::EndDisabled();
+        }
+        else
+        {
+            if (ImGui::Button("Stop Replay") && mGhostReplayHooks.stopReplay)
+            {
+                mGhostReplayHooks.stopReplay(true, mGhostStatus);
+            }
+        }
+
+        ImGui::SameLine();
+        if (mode != ReplayMode::Frozen)
+        {
+            ImGui::BeginDisabled(mGhostReplay->RollingPoses().Empty() || mode == ReplayMode::Recording);
+            if (ImGui::Button("Freeze Instant"))
+            {
+                if (mGhostReplay->FreezeInstantReplay())
+                {
+                    mGhostStatus = fmt::format("Froze {} rolling frames for ghost inspection.",
+                                               mGhostReplay->ActivePoses().FrameCount());
+                }
+            }
+            ImGui::EndDisabled();
+        }
+        else
+        {
+            if (ImGui::Button("Resume Live"))
+            {
+                mGhostReplay->ExitFrozen();
+                mGhostStatus = "Resumed live simulation.";
+            }
+        }
+
+        ImGui::SameLine();
+        {
+            const bool exporting = mGhostReplayHooks.isExportingVideo && mGhostReplayHooks.isExportingVideo();
+            const bool hasInMemoryTrack = !mGhostReplay->ActivePoses().Empty() ||
+                                          !mGhostReplay->RollingPoses().Empty() ||
+                                          mGhostReplay->HasActiveClip() ||
+                                          mode == ReplayMode::Frozen ||
+                                          mode == ReplayMode::Replaying;
+            ImGui::BeginDisabled(mode == ReplayMode::Recording || exporting || !hasInMemoryTrack);
+            if (ImGui::Button("Clear Track"))
+            {
+                if (mode == ReplayMode::Replaying && mGhostReplayHooks.stopReplay)
+                {
+                    mGhostReplayHooks.stopReplay(false, mGhostStatus);
+                }
+                mGhostReplay->ClearTrack();
+                if (cfg.displayMode != GhostDisplayMode::ABCompare)
+                {
+                    cfg.displayMode = GhostDisplayMode::Off;
+                }
+                mGhostStatus = "Cleared in-memory ghost track and rolling buffer (disk files untouched).";
+            }
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            {
+                ImGui::SetTooltip("Clear in-memory recorded/rolling ghosts and active clip, and hide non-A/B ghosts (does not delete files on disk or A/B baseline).");
+            }
+        }
+
+        ImGui::Checkbox("Instant Replay Rolling Buffer", &cfg.instantReplayEnabled);
+        ImGui::SliderInt("Rolling Capacity (frames)", &cfg.instantReplayMaxFrames, 60, 1200);
+        float fps = 1.0f / std::max(1.0f / 240.0f, cfg.fixedDt);
+        if (ImGui::SliderFloat("Fixed Record FPS", &fps, 24.0f, 120.0f, "%.0f fps"))
+        {
+            cfg.fixedDt = 1.0f / std::clamp(fps, 24.0f, 120.0f);
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Ghost Appearance & Sampling", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        static const char* kDisplayModes[] = {"Off", "Live Trail", "Range Spread", "A/B Compare"};
+        int dm = static_cast<int>(cfg.displayMode);
+        if (ImGui::Combo("Display Mode", &dm, kDisplayModes, IM_ARRAYSIZE(kDisplayModes)))
+        {
+            cfg.displayMode = static_cast<GhostDisplayMode>(dm);
+        }
+
+        static const char* kStyles[] = {"Fresnel Rim", "Wireframe", "Rim + Wireframe"};
+        int st = static_cast<int>(cfg.style);
+        if (ImGui::Combo("Ghost Style", &st, kStyles, IM_ARRAYSIZE(kStyles)))
+        {
+            cfg.style = static_cast<GhostStyle>(st);
+        }
+
+        static const char* kSampleModes[] = {"By Frames", "By Seconds", "By Distance (m)"};
+        int sm = static_cast<int>(cfg.sampleMode);
+        if (ImGui::Combo("Sample Spacing", &sm, kSampleModes, IM_ARRAYSIZE(kSampleModes)))
+        {
+            cfg.sampleMode = static_cast<GhostSampleMode>(sm);
+        }
+
+        if (cfg.sampleMode == GhostSampleMode::ByFrames)
+        {
+            ImGui::SliderInt("Frame Step", &cfg.frameStep, 1, 30);
+        }
+        else if (cfg.sampleMode == GhostSampleMode::BySeconds)
+        {
+            ImGui::SliderFloat("Second Step", &cfg.secondStep, 0.03f, 0.60f, "%.2f s");
+        }
+        else
+        {
+            ImGui::SliderFloat("Distance Step", &cfg.distanceStep, 0.05f, 1.50f, "%.2f m");
+        }
+
+        ImGui::SliderInt("Ghost Count", &cfg.ghostCount, 1, static_cast<int>(GhostRenderList::kMaxGhosts));
+        ImGui::SliderFloat("Opacity", &cfg.opacity, 0.10f, 0.95f, "%.2f");
+        ImGui::SliderFloat("Rim Sharpness", &cfg.rimPower, 0.6f, 5.0f, "%.2f");
+        ImGui::SliderFloat("Interior Fill", &cfg.fillAlpha, 0.0f, 0.60f, "%.2f");
+        ImGui::Checkbox("Overlay Key-Bone Trails (pelvis/feet/hands)", &cfg.showBoneTrails);
+    }
+
+    if (ImGui::CollapsingHeader("Timeline & Range Scrubber", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        const PoseTrack& track = !mGhostReplay->ActivePoses().Empty() ? mGhostReplay->ActivePoses()
+                                                                      : mGhostReplay->RollingPoses();
+        const int nFrames = track.FrameCount();
+        if (nFrames <= 0)
+        {
+            ImGui::TextDisabled("No captured frames yet.");
+        }
+        else
+        {
+            int scrub = mGhostReplay->ScrubFrame();
+            if (ImGui::Button("|<")) mGhostReplay->SetScrubFrame(mGhostReplay->RangeStart());
+            ImGui::SameLine();
+            if (ImGui::Button("<")) mGhostReplay->StepScrub(-1);
+            ImGui::SameLine();
+            if (ImGui::Button(mGhostReplay->FrozenPlaying() ? "Pause" : "Play"))
+            {
+                mGhostReplay->SetFrozenPlaying(!mGhostReplay->FrozenPlaying());
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(">")) mGhostReplay->StepScrub(1);
+            ImGui::SameLine();
+            if (ImGui::Button(">|")) mGhostReplay->SetScrubFrame(mGhostReplay->RangeEnd());
+
+            if (ImGui::SliderInt("Scrub Frame", &scrub, 0, nFrames - 1))
+            {
+                mGhostReplay->SetFrozenPlaying(false);
+                mGhostReplay->SetScrubFrame(scrub);
+            }
+            int rStart = mGhostReplay->RangeStart();
+            int rEnd = mGhostReplay->RangeEnd();
+            bool rangeChanged = false;
+            rangeChanged |= ImGui::SliderInt("Range Start", &rStart, 0, nFrames - 1);
+            rangeChanged |= ImGui::SliderInt("Range End", &rEnd, rStart, nFrames - 1);
+            if (rangeChanged)
+            {
+                mGhostReplay->SetRange(rStart, rEnd);
+            }
+
+            const int clamped = std::clamp(mGhostReplay->ScrubFrame(), 0, nFrames - 1);
+            const PoseFrameSnapshot& sf = track.frames[static_cast<size_t>(clamped)];
+            ImGui::Text("Frame %d / %d (%.2fs)  State: %s",
+                        clamped,
+                        nFrames - 1,
+                        sf.timeSec,
+                        sf.stateName.empty() ? "-" : sf.stateName.c_str());
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Save / Load & A/B Baseline"))
+    {
+        ImGui::InputText("Replay JSON", mReplayFileBuf, sizeof(mReplayFileBuf));
+        if (ImGui::Button("Save Replay + Poses"))
+        {
+            std::string err;
+            const bool okClip = GhostReplaySystem::SaveReplayJson(mReplayFileBuf, mGhostReplay->ActiveClip(), err);
+            std::filesystem::path p(mReplayFileBuf);
+            std::string stem = p.filename().string();
+            const std::string suffix = ".replay.json";
+            if (stem.size() > suffix.size() && stem.compare(stem.size() - suffix.size(), suffix.size(), suffix) == 0)
+            {
+                stem.resize(stem.size() - suffix.size());
+            }
+            else
+            {
+                stem = p.stem().string();
+            }
+            const std::string posesPath = (p.parent_path() / (stem + ".poses.bin")).string();
+            bool okPoses = true;
+            std::string err2;
+            if (!mGhostReplay->ActivePoses().Empty())
+            {
+                okPoses = GhostReplaySystem::SavePosesBin(posesPath, mGhostReplay->ActivePoses(), err2);
+            }
+            if (okClip && okPoses)
+            {
+                mGhostStatus = fmt::format("Saved '{}' + '{}'", mReplayFileBuf, posesPath);
+            }
+            else
+            {
+                mGhostStatus = fmt::format("Save failed: {} {}", err, err2);
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Load Replay"))
+        {
+            ReplayClip loaded{};
+            std::string err;
+            if (GhostReplaySystem::LoadReplayJson(mReplayFileBuf, loaded, err))
+            {
+                mGhostReplay->SetActiveClip(std::move(loaded));
+                mGhostStatus = fmt::format("Loaded replay '{}' ({} frames)",
+                                           mGhostReplay->ActiveClip().name,
+                                           mGhostReplay->ActiveClip().totalFrames);
+            }
+            else
+            {
+                mGhostStatus = fmt::format("Load failed: {}", err);
+            }
+        }
+
+        ImGui::Separator();
+        ImGui::InputText("Baseline Poses", mBaselineFileBuf, sizeof(mBaselineFileBuf));
+        if (ImGui::Button("Load Baseline (A/B)"))
+        {
+            PoseTrack base{};
+            std::string err;
+            if (GhostReplaySystem::LoadPosesBin(mBaselineFileBuf, base, err))
+            {
+                mGhostReplay->SetBaselinePoses(std::move(base));
+                cfg.displayMode = GhostDisplayMode::ABCompare;
+                mGhostStatus = fmt::format("Loaded A/B baseline ({} frames). Orange=Before, Cyan=After.",
+                                           mGhostReplay->BaselinePoses().FrameCount());
+            }
+            else
+            {
+                mGhostStatus = fmt::format("Baseline load failed: {}", err);
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Use Current as Baseline"))
+        {
+            const PoseTrack& src = !mGhostReplay->ActivePoses().Empty() ? mGhostReplay->ActivePoses()
+                                                                        : mGhostReplay->RollingPoses();
+            if (!src.Empty())
+            {
+                mGhostReplay->SetBaselinePoses(src);
+                cfg.displayMode = GhostDisplayMode::ABCompare;
+                mGhostStatus = fmt::format("Pinned {} current frames as A/B baseline.", src.FrameCount());
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Clear A/B"))
+        {
+            mGhostReplay->ClearBaseline();
+            if (cfg.displayMode == GhostDisplayMode::ABCompare)
+            {
+                cfg.displayMode = GhostDisplayMode::RangeSpread;
+            }
+            mGhostStatus = "Cleared A/B baseline.";
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Export PNG / MP4 Video / Report"))
+    {
+        ImGui::InputText("PNG Path", mCapturePngBuf, sizeof(mCapturePngBuf));
+        if (ImGui::Button("Capture Clean PNG") && mGhostReplayHooks.capturePng)
+        {
+            mGhostReplayHooks.capturePng(mCapturePngBuf);
+            mGhostStatus = fmt::format("Queued clean PNG capture -> '{}'", mCapturePngBuf);
+        }
+
+        ImGui::InputText("MP4 Path", mExportMp4Buf, sizeof(mExportMp4Buf));
+        const bool exporting = mGhostReplayHooks.isExportingVideo && mGhostReplayHooks.isExportingVideo();
+        ImGui::BeginDisabled(exporting);
+        if (ImGui::Button(exporting ? "Exporting MP4..." : "Export Range to MP4") && mGhostReplayHooks.exportVideo)
+        {
+            mGhostReplayHooks.exportVideo(mExportMp4Buf, mGhostStatus);
+        }
+        ImGui::EndDisabled();
+
+        ImGui::InputText("Report JSON", mReportJsonBuf, sizeof(mReportJsonBuf));
+        if (ImGui::Button("Export Report JSON"))
+        {
+            mGhostReplay->RecomputeAnalysis();
+            std::string err;
+            if (GhostReplaySystem::SaveReportJson(mReportJsonBuf, mGhostReplay->LastReport(), err))
+            {
+                mGhostStatus = fmt::format("Saved analysis report -> '{}'", mReportJsonBuf);
+            }
+            else
+            {
+                mGhostStatus = fmt::format("Report export failed: {}", err);
+            }
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Quantitative Diagnostics", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        if (ImGui::Button("Recompute Metrics"))
+        {
+            mGhostReplay->RecomputeAnalysis();
+        }
+        const ReplayAnalysisReport& rep = mGhostReplay->LastReport();
+        ImGui::Text("Frames: %d   Bones: %d   Travel: %.2f m",
+                    rep.framesSimulated, rep.boneCount, rep.rootTravelMeters);
+        const ImVec4 posCol = rep.maxBonePosJumpCm > 15.0f ? ImVec4(1.0f, 0.35f, 0.25f, 1.0f)
+                                                           : ImVec4(0.35f, 0.95f, 0.55f, 1.0f);
+        const ImVec4 rotCol = rep.maxBoneRotJumpDeg > 25.0f ? ImVec4(1.0f, 0.35f, 0.25f, 1.0f)
+                                                            : ImVec4(0.35f, 0.95f, 0.55f, 1.0f);
+        ImGui::TextColored(posCol, "Max Bone Pos Jump: %.2f cm (%s @ f%d)",
+                           rep.maxBonePosJumpCm, rep.maxBonePosJumpBone.c_str(), rep.maxBonePosJumpFrame);
+        ImGui::TextColored(rotCol, "Max Bone Rot Jump: %.2f deg (%s @ f%d)",
+                           rep.maxBoneRotJumpDeg, rep.maxBoneRotJumpBone.c_str(), rep.maxBoneRotJumpFrame);
+        if (rep.abEnabled)
+        {
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.25f, 1.0f),
+                               "A/B (%d f): MaxPos %.2f cm (%s @ f%d) | Mean %.2f cm",
+                               rep.abComparedFrames,
+                               rep.abMaxPosDiffCm,
+                               rep.abMaxPosDiffBone.c_str(),
+                               rep.abMaxPosDiffFrame,
+                               rep.abMeanPosDiffCm);
+            ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.25f, 1.0f),
+                               "A/B MaxRot: %.2f deg (%s @ f%d)",
+                               rep.abMaxRotDiffDeg,
+                               rep.abMaxRotDiffBone.c_str(),
+                               rep.abMaxRotDiffFrame);
+        }
+    }
+
+    ImGui::End();
 }
 
 void UserInterface::Render(RRenderData& renderData)

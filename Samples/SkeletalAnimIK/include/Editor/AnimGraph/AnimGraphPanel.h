@@ -37,6 +37,10 @@ namespace RAnimation
 
         // Loads a graph file into the panel as the current asset. Returns the asset or null.
         std::shared_ptr<AnimGraphAsset> LoadGraphFile(const std::string& path);
+        // Displays an already-loaded AnimGraphAsset directly (e.g. from the selected character) & auto-fits view.
+        void ShowAsset(std::shared_ptr<AnimGraphAsset> asset);
+        void BringToFront() { mFocusWindow = 3; }
+        void FrameAll() { mNavigateFrames = 2; }
         std::shared_ptr<AnimGraphAsset> CurrentAsset() const { return mAsset; }
         // Presets are grouped by skeleton family: one sub directory of PresetDir per asset folder
         // (Model::GetAssetFamily), e.g. animgraph/animated_woman/*.animgraph.usda.
@@ -48,8 +52,9 @@ namespace RAnimation
         void FollowModelFamily(const std::string& family);
 
         bool bVisible = true;
-        std::string FilePath;  // current save path (toolbar Save)
-        std::string PresetDir; // preset root directory (one sub directory per skeleton family)
+        std::string FilePath;                    // current save path (toolbar Save)
+        std::string PresetDir;                   // primary preset root directory (one sub directory per skeleton family)
+        std::vector<std::string> ExtraPresetDirs; // optional additional preset root directories (merged per family)
 
     private:
         void DrawToolbar(SceneEditor& sceneEditor);
@@ -84,9 +89,19 @@ namespace RAnimation
         std::string mStatusMessage; // e.g. why a link was rejected
         bool mStatusIsError = false;
         bool bPositionsRestored = false;
+        bool bAutoLayoutAfterMeasure = false;
+        bool bPendingAutoLayoutCommit = false;
+        bool bCheckOverlapAfterMeasure = false;
+        bool bFollowSelectedInstance = true;
+        bool mWasVisible = false;
+        int mNavigateFrames = 0;
+        int mFocusWindow = 0;
         int mPendingPlacement = -1;
         int mAddNodeType = 1;
         bool bShowGpuOverlay = true;
+        std::weak_ptr<const ModelInstance> mFollowedInstance;
+        std::weak_ptr<AnimGraphAsset> mFollowedAsset;
+        std::map<int, glm::vec2> mLastNodeSizes;
 
         ExecPlan mExec;                        // the split: which node runs where, which edges upload
         std::map<int, NodeSide> mSideByNodeId; // editor node id -> side (CpuOnly markers are Cpu)

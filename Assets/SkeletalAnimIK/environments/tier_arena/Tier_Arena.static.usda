@@ -14,6 +14,79 @@ def Xform "Tier_Arena" (
     prepend variantSets = "lod"
 )
 {
+    def Xform "Markers"
+    {
+        def Xform "WP_patrol_0"
+        {
+            custom string ranim:marker = "waypoint"
+            custom float ranim:radius = 0.6
+            double3 xformOp:translate = (-4, 0, -11.5)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "WP_patrol_1"
+        {
+            custom string ranim:marker = "waypoint"
+            custom float ranim:radius = 0.6
+            double3 xformOp:translate = (-4.5, 0, -22)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "WP_patrol_2"
+        {
+            custom string ranim:marker = "waypoint"
+            custom float ranim:radius = 0.6
+            double3 xformOp:translate = (-4.5, 0, -38)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "WP_patrol_3"
+        {
+            custom string ranim:marker = "waypoint"
+            custom float ranim:radius = 0.6
+            double3 xformOp:translate = (4.5, 0, -48)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "WP_patrol_4"
+        {
+            custom string ranim:marker = "waypoint"
+            custom float ranim:radius = 0.6
+            double3 xformOp:translate = (4.5, 0, -30)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "WP_patrol_5"
+        {
+            custom string ranim:marker = "waypoint"
+            custom float ranim:radius = 0.6
+            double3 xformOp:translate = (4, 0, -13.5)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+    }
+
+    def Scope "Colliders"
+    {
+        uniform token purpose = "guide"
+        token visibility = "invisible"
+
+        def Mesh "COL_StairRamp_01"
+        {
+            float3[] extent = [(-1.211662, -0.03, -2), (1.211662, 0.03, 2)]
+            int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+            int[] faceVertexIndices = [0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 2, 3, 7, 6, 0, 4, 7, 3, 1, 2, 6, 5]
+            uniform token orientation = "rightHanded"
+            point3f[] points = [(-1.211662, -0.03, -2), (1.211662, -0.03, -2), (1.211662, 0.03, -2), (-1.211662, 0.03, -2), (-1.211662, -0.03, 2), (1.211662, -0.03, 2), (1.211662, 0.03, 2), (-1.211662, 0.03, 2)]
+            uniform token purpose = "guide"
+            custom string ranim:collider = "box"
+            custom string ranim:collisionTag = "stair_ramp"
+            custom bool ranim:noDecimate = 1
+            token visibility = "invisible"
+            float3 xformOp:rotateXYZ = (0, 0, -21.801409)
+            double3 xformOp:translate = (-7.1846561575852075, 0.42585960603698325, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+        }
+    }
     variantSet "lod" = {
         "LOD0" (
             prepend payload = @./lod/Tier_Arena_LOD0.usdc@
@@ -29,58 +102,6 @@ def Xform "Tier_Arena" (
             prepend payload = @./lod/Tier_Arena_LOD2.usdc@
         ) {
 
-        }
-    }
-
-    def Xform "Markers"
-    {
-        # Radial patrol loop crossing A (<=15m), A<->B hysteresis (15..18m), B (18..42m) and C (>42m, AgentFloor stays B).
-        def Xform "WP_patrol_0"
-        {
-            custom string ranim:marker = "waypoint"
-            custom float ranim:radius = 0.6
-            double3 xformOp:translate = (-4.0, 0.0, -11.5)
-            uniform token[] xformOpOrder = ["xformOp:translate"]
-        }
-
-        def Xform "WP_patrol_1"
-        {
-            custom string ranim:marker = "waypoint"
-            custom float ranim:radius = 0.6
-            double3 xformOp:translate = (-4.5, 0.0, -22.0)
-            uniform token[] xformOpOrder = ["xformOp:translate"]
-        }
-
-        def Xform "WP_patrol_2"
-        {
-            custom string ranim:marker = "waypoint"
-            custom float ranim:radius = 0.6
-            double3 xformOp:translate = (-4.5, 0.0, -38.0)
-            uniform token[] xformOpOrder = ["xformOp:translate"]
-        }
-
-        def Xform "WP_patrol_3"
-        {
-            custom string ranim:marker = "waypoint"
-            custom float ranim:radius = 0.6
-            double3 xformOp:translate = (4.5, 0.0, -48.0)
-            uniform token[] xformOpOrder = ["xformOp:translate"]
-        }
-
-        def Xform "WP_patrol_4"
-        {
-            custom string ranim:marker = "waypoint"
-            custom float ranim:radius = 0.6
-            double3 xformOp:translate = (4.5, 0.0, -30.0)
-            uniform token[] xformOpOrder = ["xformOp:translate"]
-        }
-
-        def Xform "WP_patrol_5"
-        {
-            custom string ranim:marker = "waypoint"
-            custom float ranim:radius = 0.6
-            double3 xformOp:translate = (4.0, 0.0, -13.5)
-            uniform token[] xformOpOrder = ["xformOp:translate"]
         }
     }
 }

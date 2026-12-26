@@ -52,14 +52,19 @@ def Xform "Scene" (
     }
 
     def Xform "Prop_Cup" (
-        doc = "Station 04 dynamic ceramic cup"
+        doc = "Station 04 dynamic ceramic mug (HandleGrip archetype)"
         customData = {
             dictionary ranim = {
                 uint64 entityId = 101
                 dictionary prop = {
                     bool attachable = 1
+                    string gripArchetype = "HandleGrip"
                     float3 gripOffsetLocalL = (0, 0, 0)
                     float3 gripOffsetLocalR = (0.0611, 0.055, 0)
+                    float3 gripRotationEulerLocalL = (0, 0, 0)
+                    float3 gripRotationEulerLocalR = (90, -15, 0)
+                    float3 handGripOffsetLocalL = (0, 0, 0)
+                    float3 handGripOffsetLocalR = (-0.042, 0.125, -0.008)
                     string kind = "Cup"
                     uint64 parentEntity = 0
                     float3 parentLocalOffset = (0, 0, 0)
@@ -71,7 +76,61 @@ def Xform "Scene" (
         prepend references = @../props/Cup.usda@
     )
     {
-        double3 xformOp:translate = (8.82, 0.91, 5.03)
+        double3 xformOp:translate = (8.56, 0.91, 5.02)
+        float3 xformOp:rotateXYZ = (0, 0, 0)
+        float3 xformOp:scale = (1, 1, 1)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Prop_Tumbler" (
+        doc = "Station 04 dynamic handleless tumbler / glass (CylinderWrap archetype, auto-sized from bounds)"
+        customData = {
+            dictionary ranim = {
+                uint64 entityId = 106
+                dictionary prop = {
+                    bool attachable = 1
+                    string gripArchetype = "CylinderWrap"
+                    float3 gripOffsetLocalL = (0, 0, 0)
+                    float3 gripOffsetLocalR = (0, 0, 0)
+                    string kind = "Tumbler"
+                    uint64 parentEntity = 0
+                    float3 parentLocalOffset = (0, 0, 0)
+                    string stationType = "HandIK_Cup"
+                    bool twoHanded = 0
+                }
+            }
+        }
+        prepend references = @../props/Tumbler.usda@
+    )
+    {
+        double3 xformOp:translate = (9.00, 0.91, 5.02)
+        float3 xformOp:rotateXYZ = (0, 0, 0)
+        float3 xformOp:scale = (1, 1, 1)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Prop_TeaBowl" (
+        doc = "Station 04 dynamic low ceramic tea bowl (TopPinch archetype, auto-sized from bounds)"
+        customData = {
+            dictionary ranim = {
+                uint64 entityId = 107
+                dictionary prop = {
+                    bool attachable = 1
+                    string gripArchetype = "TopPinch"
+                    float3 gripOffsetLocalL = (0, 0, 0)
+                    float3 gripOffsetLocalR = (0, 0, 0)
+                    string kind = "TeaBowl"
+                    uint64 parentEntity = 0
+                    float3 parentLocalOffset = (0, 0, 0)
+                    string stationType = "HandIK_Cup"
+                    bool twoHanded = 0
+                }
+            }
+        }
+        prepend references = @../props/TeaBowl.usda@
+    )
+    {
+        double3 xformOp:translate = (9.44, 0.91, 5.02)
         float3 xformOp:rotateXYZ = (0, 0, 0)
         float3 xformOp:scale = (1, 1, 1)
         uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
@@ -111,7 +170,9 @@ def Xform "Scene" (
                 dictionary prop = {
                     bool attachable = 0
                     float3 gripOffsetLocalL = (0, 0, 0)
-                    float3 gripOffsetLocalR = (-0.0582, 0, 0.0382)
+                    float3 gripOffsetLocalR = (-0.068, 0, 0.065)
+                    float3 handGripOffsetLocalL = (0, 0, 0)
+                    float3 handGripOffsetLocalR = (-0.032, 0.095, -0.006)
                     string kind = "DoorLever"
                     uint64 parentEntity = 102
                     float3 parentLocalOffset = (0.85, 1.01, 0.035)
@@ -130,14 +191,17 @@ def Xform "Scene" (
     }
 
     def Xform "Prop_CarryCase" (
-        doc = "Station 08 dynamic two-handed carry case"
+        doc = "Station 08 dynamic metal carry case (SideHandlesOverhand archetype — Plan A overhand hook)"
         customData = {
             dictionary ranim = {
                 uint64 entityId = 104
                 dictionary prop = {
                     bool attachable = 1
-                    float3 gripOffsetLocalL = (-0.2992, 0.055, 0)
-                    float3 gripOffsetLocalR = (0.2992, 0.055, 0)
+                    string gripArchetype = "SideHandlesOverhand"
+                    float3 gripOffsetLocalL = (-0.323, 0.055, 0)
+                    float3 gripOffsetLocalR = (0.323, 0.055, 0)
+                    float3 handGripOffsetLocalL = (0.028, 0.115, 0)
+                    float3 handGripOffsetLocalR = (-0.028, 0.115, 0)
                     string kind = "CarryCase"
                     uint64 parentEntity = 0
                     float3 parentLocalOffset = (0, 0, 0)
@@ -149,7 +213,94 @@ def Xform "Scene" (
         prepend references = @../props/CarryCase.usda@
     )
     {
-        double3 xformOp:translate = (9.00, 0.785, -0.93)
+        double3 xformOp:translate = (8.62, 0.785, -0.93)
+        float3 xformOp:rotateXYZ = (0, 0, 0)
+        float3 xformOp:scale = (1, 1, 1)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Prop_AmmoCrate" (
+        doc = "Station 08 dynamic military ammo crate (SideHandlesUnderhand archetype — Plan B underhand cradle)"
+        customData = {
+            dictionary ranim = {
+                uint64 entityId = 108
+                dictionary prop = {
+                    bool attachable = 1
+                    string gripArchetype = "SideHandlesUnderhand"
+                    float3 gripOffsetLocalL = (-0.268, 0.195, 0)
+                    float3 gripOffsetLocalR = (0.268, 0.195, 0)
+                    float3 handGripOffsetLocalL = (0.032, 0.104, 0.004)
+                    float3 handGripOffsetLocalR = (-0.032, 0.104, 0.004)
+                    string kind = "AmmoCrate"
+                    uint64 parentEntity = 0
+                    float3 parentLocalOffset = (0, 0, 0)
+                    string stationType = "TwoHandIK_Case"
+                    bool twoHanded = 1
+                }
+            }
+        }
+        prepend references = @../props/AmmoCrate.usda@
+    )
+    {
+        double3 xformOp:translate = (9.40, 0.595, -0.93)
+        float3 xformOp:rotateXYZ = (0, 0, 0)
+        float3 xformOp:scale = (1, 1, 1)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Prop_WoodenCrate" (
+        doc = "Station 08 dynamic handleless slatted wooden crate (BottomEdgeCradle archetype, auto-sized from bounds)"
+        customData = {
+            dictionary ranim = {
+                uint64 entityId = 109
+                dictionary prop = {
+                    bool attachable = 1
+                    string gripArchetype = "BottomEdgeCradle"
+                    float3 gripOffsetLocalL = (0, 0, 0)
+                    float3 gripOffsetLocalR = (0, 0, 0)
+                    float3 handGripOffsetLocalL = (0.026, 0.095, 0)
+                    float3 handGripOffsetLocalR = (-0.026, 0.095, 0)
+                    string kind = "WoodenCrate"
+                    uint64 parentEntity = 0
+                    float3 parentLocalOffset = (0, 0, 0)
+                    string stationType = "TwoHandIK_Case"
+                    bool twoHanded = 1
+                }
+            }
+        }
+        prepend references = @../props/WoodenCrate.usda@
+    )
+    {
+        double3 xformOp:translate = (7.65, 0.006, -0.93)
+        float3 xformOp:rotateXYZ = (0, 0, 0)
+        float3 xformOp:scale = (1, 1, 1)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Prop_ToolBox" (
+        doc = "Station 08 dynamic steel mechanic toolbox (TopHandleSingle archetype — single right-hand carry)"
+        customData = {
+            dictionary ranim = {
+                uint64 entityId = 110
+                dictionary prop = {
+                    bool attachable = 1
+                    string gripArchetype = "TopHandleSingle"
+                    float3 gripOffsetLocalL = (0, 0, 0)
+                    float3 gripOffsetLocalR = (0, 0.245, 0)
+                    float3 handGripOffsetLocalL = (0, 0, 0)
+                    float3 handGripOffsetLocalR = (-0.028, 0.112, 0.008)
+                    string kind = "ToolBox"
+                    uint64 parentEntity = 0
+                    float3 parentLocalOffset = (0, 0, 0)
+                    string stationType = "TwoHandIK_Case"
+                    bool twoHanded = 0
+                }
+            }
+        }
+        prepend references = @../props/ToolBox.usda@
+    )
+    {
+        double3 xformOp:translate = (10.22, 0.006, -0.93)
         float3 xformOp:rotateXYZ = (0, 0, 0)
         float3 xformOp:scale = (1, 1, 1)
         uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]

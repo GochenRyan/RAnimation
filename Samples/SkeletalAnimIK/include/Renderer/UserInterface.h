@@ -25,6 +25,18 @@ namespace RAnimation
     class BehaviorSystem;
     class IKSystem;
     class IKInteractionSystem;
+    class GhostReplaySystem;
+
+    struct GhostReplayHooks
+    {
+        std::function<bool(const std::string& name, std::string& outStatus)> startRecording;
+        std::function<void(std::string& outStatus)> stopRecording;
+        std::function<bool(std::string& outStatus)> startReplay;
+        std::function<void(bool enterFrozen, std::string& outStatus)> stopReplay;
+        std::function<void(const std::string& pngPath)> capturePng;
+        std::function<bool(const std::string& mp4Path, std::string& outStatus)> exportVideo;
+        std::function<bool()> isExportingVideo;
+    };
 
     class UserInterface
     {
@@ -67,6 +79,11 @@ namespace RAnimation
         {
             mIKInteractionSystem = interactionSystem;
         }
+        void SetGhostReplaySystem(GhostReplaySystem* ghostReplay, GhostReplayHooks hooks)
+        {
+            mGhostReplay = ghostReplay;
+            mGhostReplayHooks = std::move(hooks);
+        }
 
         void CreateFrame(RRenderData& renderData, SceneEditor& sceneEditor);
         void Render(RRenderData& renderData);
@@ -83,6 +100,7 @@ namespace RAnimation
                           CameraType camType);
         void toggleFollowSelected(RRenderData& renderData, ModelAndInstanceData& modInstData);
         void exitFollow(RRenderData& renderData, ModelAndInstanceData& modInstData);
+        void resetActiveCamera(RRenderData& renderData, const ModelAndInstanceData& modInstData);
 
         // Independent dockable inspector for the selected character (tier/collision status + overrides,
         // transform, animation, agent state, and Follow/Possess actions; zero logs).
@@ -99,6 +117,10 @@ namespace RAnimation
         void drawCollisionPanel(ModelAndInstanceData& modInstData);
         // "IK System" header: solver hot-swap, live parameters, manual targets, telemetry, chain & limit editors.
         void drawIKPanel(ModelAndInstanceData& modInstData);
+        // Standalone "Skeleton Visualizer (T-Pose)" window: 2D T-Pose diagram, hover->3D highlight, 2D Swing/Twist gauges.
+        void drawSkeletonVisualizerWindow(ModelAndInstanceData& modInstData);
+        // Standalone "Ghost & Replay Analyzer" window: onion-skinning, instant replay, record/replay, A/B overlay, PNG/MP4 export.
+        void drawGhostReplayWindow(ModelAndInstanceData& modInstData);
 
         // Helper invoked right after a slider widget: coalesces a drag into one settings-edit command.
         // `edited` is the live working copy (the value being applied this frame), used as the "after".
@@ -167,8 +189,17 @@ namespace RAnimation
         CollisionSystem* mCollisionSystem = nullptr;
         IKSystem* mIKSystem = nullptr;
         IKInteractionSystem* mIKInteractionSystem = nullptr;
+        GhostReplaySystem* mGhostReplay = nullptr;
+        GhostReplayHooks mGhostReplayHooks{};
         std::string mIKStatus;
         std::string mCharacterStatus;
+        std::string mGhostStatus;
+        char mReplayNameBuf[128] = "my_replay";
+        char mReplayFileBuf[256] = "Replays/my_replay.replay.json";
+        char mBaselineFileBuf[256] = "Replays/my_replay.poses.bin";
+        char mCapturePngBuf[256] = "Replays/ghost_capture.png";
+        char mExportMp4Buf[256] = "Replays/ghost_replay.mp4";
+        char mReportJsonBuf[256] = "Replays/ghost_report.json";
 
         // Crowd spawn: N x M grid of the selected model with random clip / phase / yaw + optional Agent ratio.
         int mCrowdCols = 20;
@@ -179,6 +210,14 @@ namespace RAnimation
         // Window visibility flags (toggled from the top Window menu).
         bool mShowControlWindow = true;
         bool mShowInspectorWindow = true;
+        bool mShowSkeletonWindow = false;
+        bool mShowGhostReplayWindow = false;
+        bool mSkeletonShowFingers = false;
+        float mSkeletonZoom = 1.0f;
+        glm::vec2 mSkeletonPan = glm::vec2(0.0f);
+        char mSkeletonSearch[64] = {};
+        int mNextHoveredBone = -1;
+        const Model* mLastSkeletonModel = nullptr;
         int mInspectorFilter = 0; // 0=All, 1=A, 2=B, 3=C, 4=Agent, 5=Pinned
 
         // Left-button press tracking so picking triggers on release with < 4 px drag.

@@ -2283,7 +2283,7 @@
       "name": "Armature|Grip_CupHandle_R",
       "file": "anim/Armature_Grip_CupHandle_R.anim.usda",
       "start": 0,
-      "end": 36,
+      "end": 24,
       "fps": 30.0,
       "loop": false,
       "hasRootMotion": false,
@@ -2296,13 +2296,13 @@
           "name": "pregrasp"
         },
         {
-          "frame": 24,
-          "timeSec": 0.8,
+          "frame": 14,
+          "timeSec": 0.467,
           "name": "contact"
         },
         {
-          "frame": 36,
-          "timeSec": 1.2,
+          "frame": 24,
+          "timeSec": 0.8,
           "name": "hold"
         }
       ]
@@ -2343,7 +2343,14 @@
       "fps": 30.0,
       "loop": false,
       "hasRootMotion": false,
-      "source": "UAL_ContactLab.fbx (Maya FBX2USD)"
+      "source": "UAL_ContactLab.fbx (Maya FBX2USD)",
+      "markers": [
+        {
+          "frame": 13,
+          "timeSec": 0.433,
+          "name": "contact"
+        }
+      ]
     },
     {
       "name": "Armature|Interact_R",
@@ -2739,6 +2746,96 @@
       "loop": false,
       "hasRootMotion": true,
       "source": "UAL1_RM.fbx / UAL2_RM.fbx (Maya FBX2USD)"
+    },
+    {
+      "name": "Armature|Grip_CaseHandle_L",
+      "file": "anim/Armature_Grip_CaseHandle_L.anim.usda",
+      "start": 0,
+      "end": 24,
+      "fps": 30.0,
+      "loop": false,
+      "hasRootMotion": false,
+      "source": "ProceduralOpenUSD:Station08_CaseHandleGrip"
+    },
+    {
+      "name": "Armature|Grip_CaseHandle_R",
+      "file": "anim/Armature_Grip_CaseHandle_R.anim.usda",
+      "start": 0,
+      "end": 24,
+      "fps": 30.0,
+      "loop": false,
+      "hasRootMotion": false,
+      "source": "ProceduralOpenUSD:Station08_CaseHandleGrip"
+    },
+    {
+      "name": "Armature|Grip_BoxCradle_L",
+      "file": "anim/Armature_Grip_BoxCradle_L.anim.usda",
+      "start": 0,
+      "end": 24,
+      "fps": 30.0,
+      "loop": false,
+      "hasRootMotion": false,
+      "source": "ProceduralOpenUSD:Station08_BoxCradleGrip"
+    },
+    {
+      "name": "Armature|Grip_BoxCradle_R",
+      "file": "anim/Armature_Grip_BoxCradle_R.anim.usda",
+      "start": 0,
+      "end": 24,
+      "fps": 30.0,
+      "loop": false,
+      "hasRootMotion": false,
+      "source": "ProceduralOpenUSD:Station08_BoxCradleGrip"
+    },
+    {
+      "name": "Armature|Carry_Idle_Loop",
+      "file": "anim/Armature_Carry_Idle_Loop.anim.usda",
+      "start": 0,
+      "end": 75,
+      "fps": 30.0,
+      "loop": true,
+      "hasRootMotion": false,
+      "source": "DerivedOpenUSD:Armature_Idle_Loop.anim.usda+Walk_Carry_Loop"
+    },
+    {
+      "name": "Armature|Carry_Walk_Fwd_Loop",
+      "file": "anim/Armature_Carry_Walk_Fwd_Loop.anim.usda",
+      "start": 0,
+      "end": 60,
+      "fps": 30.0,
+      "loop": true,
+      "hasRootMotion": false,
+      "source": "DerivedOpenUSD:Armature_Walk_Carry_Loop.anim.usda+Walk_Carry_Loop"
+    },
+    {
+      "name": "Armature|Carry_Walk_Bwd_Loop",
+      "file": "anim/Armature_Carry_Walk_Bwd_Loop.anim.usda",
+      "start": 0,
+      "end": 40,
+      "fps": 30.0,
+      "loop": true,
+      "hasRootMotion": false,
+      "source": "DerivedOpenUSD:Armature_Walk_Bwd_Loop.anim.usda+Walk_Carry_Loop"
+    },
+    {
+      "name": "Armature|Carry_Walk_L_Loop",
+      "file": "anim/Armature_Carry_Walk_L_Loop.anim.usda",
+      "start": 0,
+      "end": 40,
+      "fps": 30.0,
+      "loop": true,
+      "hasRootMotion": false,
+      "source": "DerivedOpenUSD:Armature_Walk_L_Loop.anim.usda+Walk_Carry_Loop"
+    },
+    {
+      "name": "Armature|Carry_Walk_R_Loop",
+      "file": "anim/Armature_Carry_Walk_R_Loop.anim.usda",
+      "start": 0,
+      "end": 40,
+      "fps": 30.0,
+      "loop": true,
+      "hasRootMotion": false,
+      "source": "DerivedOpenUSD:Armature_Walk_R_Loop.anim.usda+Walk_Carry_Loop"
     }
   ]
 }

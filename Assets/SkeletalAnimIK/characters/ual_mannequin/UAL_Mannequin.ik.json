@@ -6,9 +6,9 @@
     "handNormalOffset": 0.045,
     "pelvisRestHeight": 0.9167,
     "headAimAxis": [
-      -0.0,
-      -0.0325,
-      -0.9995
+      0.0,
+      0.0325,
+      0.9995
     ],
     "headUpAxis": [
       0.0,
@@ -21,9 +21,9 @@
       -0.8598
     ],
     "footForwardAxis": [
-      0.0005,
-      -0.8598,
-      0.5107
+      -0.0005,
+      0.8598,
+      -0.5107
     ]
   },
   "semanticMap": {
@@ -152,27 +152,35 @@
   "jointLimits": [
     {
       "bone": "calf_l",
-      "type": "Hinge",
-      "hingeAxis": [
-        1.0,
+      "type": "SwingTwist",
+      "twistAxis": [
         0.0,
+        1.0,
         0.0
       ],
-      "minAngleDeg": 0.0,
-      "maxAngleDeg": 145.0,
+      "swingPosXDeg": 145.0,
+      "swingNegXDeg": 2.0,
+      "swingPosZDeg": 12.0,
+      "swingNegZDeg": 12.0,
+      "twistMinDeg": -45.0,
+      "twistMaxDeg": 45.0,
       "stiffness": 0.15,
       "softness": 0.12
     },
     {
       "bone": "calf_r",
-      "type": "Hinge",
-      "hingeAxis": [
-        1.0,
+      "type": "SwingTwist",
+      "twistAxis": [
         0.0,
+        1.0,
         0.0
       ],
-      "minAngleDeg": 0.0,
-      "maxAngleDeg": 145.0,
+      "swingPosXDeg": 145.0,
+      "swingNegXDeg": 2.0,
+      "swingPosZDeg": 12.0,
+      "swingNegZDeg": 12.0,
+      "twistMinDeg": -45.0,
+      "twistMaxDeg": 45.0,
       "stiffness": 0.15,
       "softness": 0.12
     },
@@ -237,11 +245,11 @@
         0.0
       ],
       "swingPosXDeg": 44.4,
-      "swingNegXDeg": 45,
+      "swingNegXDeg": 125,
       "swingPosZDeg": 33.3,
-      "swingNegZDeg": 35,
-      "twistMinDeg": -15.0,
-      "twistMaxDeg": 15.0,
+      "swingNegZDeg": 60,
+      "twistMinDeg": -40.0,
+      "twistMaxDeg": 40.0,
       "stiffness": 0.2,
       "softness": 0.15
     },
@@ -253,12 +261,12 @@
         1.0,
         0.0
       ],
-      "swingPosXDeg": 46.4,
-      "swingNegXDeg": 45,
-      "swingPosZDeg": 35,
+      "swingPosXDeg": 45,
+      "swingNegXDeg": 125,
+      "swingPosZDeg": 60,
       "swingNegZDeg": 31.2,
-      "twistMinDeg": -15.0,
-      "twistMaxDeg": 15.0,
+      "twistMinDeg": -40.0,
+      "twistMaxDeg": 40.0,
       "stiffness": 0.2,
       "softness": 0.15
     },
@@ -341,9 +349,9 @@
       "swingPosXDeg": 96.2,
       "swingNegXDeg": 52.3,
       "swingPosZDeg": 79.9,
-      "swingNegZDeg": 60,
-      "twistMinDeg": -15.0,
-      "twistMaxDeg": 15.0,
+      "swingNegZDeg": 89.7,
+      "twistMinDeg": -85.0,
+      "twistMaxDeg": 85.0,
       "stiffness": 0.2,
       "softness": 0.15
     },
@@ -357,10 +365,10 @@
       ],
       "swingPosXDeg": 110.8,
       "swingNegXDeg": 62.5,
-      "swingPosZDeg": 60,
+      "swingPosZDeg": 86.4,
       "swingNegZDeg": 79.0,
-      "twistMinDeg": -15.0,
-      "twistMaxDeg": 15.0,
+      "twistMinDeg": -85.0,
+      "twistMaxDeg": 85.0,
       "stiffness": 0.2,
       "softness": 0.15
     },
@@ -372,12 +380,12 @@
         1.0,
         0.0
       ],
-      "swingPosXDeg": 58.3,
-      "swingNegXDeg": 75,
-      "swingPosZDeg": 45,
-      "swingNegZDeg": 35,
-      "twistMinDeg": -25,
-      "twistMaxDeg": 25,
+      "swingPosXDeg": 75.0,
+      "swingNegXDeg": 75.0,
+      "swingPosZDeg": 80.0,
+      "swingNegZDeg": 80.0,
+      "twistMinDeg": -115.0,
+      "twistMaxDeg": 115.0,
       "stiffness": 0.2,
       "softness": 0.15
     },
@@ -389,12 +397,12 @@
         1.0,
         0.0
       ],
-      "swingPosXDeg": 56.8,
-      "swingNegXDeg": 75,
-      "swingPosZDeg": 35,
-      "swingNegZDeg": 45,
-      "twistMinDeg": -25,
-      "twistMaxDeg": 25,
+      "swingPosXDeg": 75.0,
+      "swingNegXDeg": 75.0,
+      "swingPosZDeg": 80.0,
+      "swingNegZDeg": 80.0,
+      "twistMinDeg": -115.0,
+      "twistMaxDeg": 115.0,
       "stiffness": 0.2,
       "softness": 0.15
     },
@@ -497,7 +505,7 @@
       "defaultPoleLocal": [
         0.0,
         0.0,
-        1.0
+        -1.0
       ],
       "weight": 1.0,
       "softExtensionStart": 0.96,
@@ -520,7 +528,7 @@
       "defaultPoleLocal": [
         0.0,
         0.0,
-        1.0
+        -1.0
       ],
       "weight": 1.0,
       "softExtensionStart": 0.96,
@@ -543,7 +551,7 @@
       "defaultPoleLocal": [
         0.0,
         0.0,
-        -1.0
+        1.0
       ],
       "weight": 1.0,
       "softExtensionStart": 0.96,
@@ -566,7 +574,7 @@
       "defaultPoleLocal": [
         0.0,
         0.0,
-        -1.0
+        1.0
       ],
       "weight": 1.0,
       "softExtensionStart": 0.96,
@@ -594,9 +602,9 @@
         0.55
       ],
       "aimAxis": [
-        -0.0,
-        -0.0325,
-        -0.9995
+        0.0,
+        0.0325,
+        0.9995
       ],
       "upAxis": [
         0.0,
@@ -622,7 +630,7 @@
       "defaultPoleLocal": [
         0.0,
         0.0,
-        1.0
+        -1.0
       ],
       "weight": 1.0,
       "maxIterations": 12,

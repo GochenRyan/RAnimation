@@ -31,15 +31,21 @@ namespace RAnimation
                              float maxAngleDeg,
                              Pose& inoutPose);
 
-    // Builds an IKTarget for surface contact (e.g. WallTouch_R, Handrail_Slide_R) by offsetting the
+    // Builds an IKTarget for surface contact (e.g. WallTouch, Shimmy, Handrail_Slide) by offsetting the
     // contact point outward along `surfaceNormal` by `handNormalOffset` so the palm rests flush on the surface.
+    // When `alignPalmRotation` is true, aligns hand_r (+X back / -X palm) or hand_l (-X back / +X palm) flush
+    // against `surfaceNormalWorld` with fingers along the tangent projection of `referenceUpWorld`, and shifts
+    // wrist back along -fingersDir by `palmCenterAlongFingers` so the palm center lands on `hitPointWorld`.
     IKTarget BuildSurfaceHandTarget(const glm::vec3& hitPointWorld,
                                     const glm::vec3& surfaceNormalWorld,
                                     const glm::vec3& referenceUpWorld,
                                     float handNormalOffset,
                                     float weight,
                                     const glm::vec3& poleWorld,
-                                    bool hasPole = false);
+                                    bool hasPole = false,
+                                    bool alignPalmRotation = false,
+                                    bool isRightHand = true,
+                                    float palmCenterAlongFingers = 0.0f);
 
     // Builds an IKTarget for prop grasp (e.g. Cup, DoorHandle, Case left/right handle).
     IKTarget BuildPropGraspTarget(const glm::vec3& gripPointWorld,

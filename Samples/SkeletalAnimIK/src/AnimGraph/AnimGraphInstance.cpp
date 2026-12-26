@@ -271,6 +271,7 @@ namespace RAnimation
         mIKTargets.pelvisOffsetApplied = false;
         mIKTargets.appliedPelvisDy = 0.0f;
         mIKTargets.fullBodySolvedThisFrame = false;
+        mIKTargets.idleMirrorAppliedThisFrame = false;
         if (!mEvaluator)
         {
             return;
@@ -301,6 +302,7 @@ namespace RAnimation
         mIKTargets.pelvisOffsetApplied = false;
         mIKTargets.appliedPelvisDy = 0.0f;
         mIKTargets.fullBodySolvedThisFrame = false;
+        mIKTargets.idleMirrorAppliedThisFrame = false;
         if (mIKTargets.capturePreIKPose)
         {
             mIKTargets.preIKPoseSnapshot.clear();

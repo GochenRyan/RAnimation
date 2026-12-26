@@ -45,8 +45,8 @@ void Application::initBehavior()
     mCharacterSystem.globalBlackboard = &mBehaviorSystem.Global();
     mCharacterSystem.SetBrainFactory([this](const AgentConfig& config, EntityId self, std::string& outError)
                                      { return mBehaviorSystem.CreateBrain(config, self, outError); });
-    mCharacterSystem.isExternalRootControlled = [this](const ModelInstance& inst)
-    { return mIKInteractionSystem.IsControllingRoot(inst); };
+    mIKInteractionSystem.SetDefaultCollision(&mCollisionSystem);
+    mCharacterSystem.interactionBridge = &mIKInteractionSystem;
     mBehaviorSystem.wake = [this](EntityId id) { mCharacterSystem.WakeNextFrame(id); };
     mUserInterface.SetBehaviorSystem(&mBehaviorSystem);
     mUserInterface.SetCheckpointHooks([this](const std::string& slot) { RequestCheckpointSave(slot); },
@@ -56,7 +56,7 @@ void Application::initBehavior()
 void Application::updateAgents(float deltaTime)
 {
     ModelAndInstanceData& scene = mSceneEditor.ModelData();
-    updateCharacterInput();
+    updateCharacterInput(deltaTime);
     mCharacterSystem.SyncFromScene(scene);
 
     // Perception inputs: last frame's merged contact events (one frame late, §2.2) and the static-layer
@@ -80,12 +80,31 @@ void Application::updateAgents(float deltaTime)
             {
                 TerrainRayHit hit;
                 TerrainProbeResult out;
-                if (mCollisionSystem.RayCastTerrain(from, to, hit, true))
+                // Character movement queries include MoveOnly invisible StairRamps (4C-1) and 0.10 m foot-support confirmation.
+                if (mCollisionSystem.QueryGroundSupport(from, to, hit, /*recordForDebug=*/true, /*includeRamps=*/true))
                 {
                     out.hit = true;
                     out.point = hit.point;
                     out.normal = hit.normal;
                 }
+                return out;
+            };
+            mCharacterSystem.terrainQuery.capsuleSweep = [this](const glm::vec3& startFootPos,
+                                                                const glm::vec3& desiredDeltaXZ,
+                                                                float radius,
+                                                                float totalHeight,
+                                                                float maxStepHeight,
+                                                                float maxSlopeAngleDeg,
+                                                                bool grounded) -> TerrainCapsuleSweepResult
+            {
+                CapsuleSweepResult raw;
+                mCollisionSystem.CapsuleSweepMove(
+                        startFootPos, desiredDeltaXZ, radius, totalHeight, maxStepHeight, maxSlopeAngleDeg, grounded, raw);
+                TerrainCapsuleSweepResult out;
+                out.endFootPos = raw.endFootPos;
+                out.hitWall = raw.hitWall;
+                out.wallNormal = raw.wallNormal;
+                out.steppedUp = raw.steppedUp;
                 return out;
             };
         }

@@ -8,7 +8,9 @@
 #include <fmt/format.h>
 #include <pxr/base/js/json.h>
 
+#include <IK/IKMath.h>
 #include <Model/Model.h>
+#include <Model/Node.h>
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -427,6 +429,74 @@ namespace RAnimation
                 c.nodeIndices.push_back(model.FindNodeIndex(b));
             }
         }
+
+        // Precompute YZ-plane mirror lookup table & bind-pose globals once per Resolve() (zero per-frame heap allocs).
+        mMirrorCache = MirrorPoseCache{};
+        const auto& nodes = model.GetNodeList();
+        const auto& parents = model.GetNodeParentIndices();
+        const auto& bindPose = model.GetBindPose();
+        if (!nodes.empty() && parents.size() == nodes.size() && bindPose.size() == nodes.size())
+        {
+            const size_t n = nodes.size();
+            std::unordered_map<std::string, size_t> nameToIdx;
+            nameToIdx.reserve(n);
+            for (size_t i = 0; i < n; ++i)
+            {
+                if (nodes[i])
+                {
+                    nameToIdx[nodes[i]->GetNodeName()] = i;
+                }
+            }
+            mMirrorCache.mirrorIdx.resize(n);
+            for (size_t i = 0; i < n; ++i)
+            {
+                mMirrorCache.mirrorIdx[i] = i;
+                if (!nodes[i]) continue;
+                const std::string& nm = nodes[i]->GetNodeName();
+                std::string partner;
+                if (nm.size() >= 2 && nm.compare(nm.size() - 2, 2, "_l") == 0)
+                    partner = nm.substr(0, nm.size() - 2) + "_r";
+                else if (nm.size() >= 2 && nm.compare(nm.size() - 2, 2, "_r") == 0)
+                    partner = nm.substr(0, nm.size() - 2) + "_l";
+                else if (nm.size() >= 2 && nm.compare(nm.size() - 2, 2, "_L") == 0)
+                    partner = nm.substr(0, nm.size() - 2) + "_R";
+                else if (nm.size() >= 2 && nm.compare(nm.size() - 2, 2, "_R") == 0)
+                    partner = nm.substr(0, nm.size() - 2) + "_L";
+                if (!partner.empty())
+                {
+                    if (auto it = nameToIdx.find(partner); it != nameToIdx.end())
+                    {
+                        mMirrorCache.mirrorIdx[i] = it->second;
+                    }
+                }
+            }
+            if (auto itPel = nameToIdx.find("pelvis"); itPel != nameToIdx.end())
+            {
+                mMirrorCache.pelvisNode = static_cast<int32_t>(itPel->second);
+            }
+            else
+            {
+                mMirrorCache.pelvisNode = FindSemanticNode("pelvis");
+            }
+            Pose bindView{const_cast<Transform*>(bindPose.data()), static_cast<uint32_t>(n)};
+            ComputeModelSpaceGlobals(parents, bindPose, bindView, mMirrorCache.bindGlobals);
+            mMirrorCache.bindRots.resize(n);
+            for (size_t i = 0; i < n; ++i)
+            {
+                const glm::mat4& m = mMirrorCache.bindGlobals[i];
+                glm::vec3 x(m[0]), y(m[1]), z(m[2]);
+                const float lx = glm::length(x), ly = glm::length(y), lz = glm::length(z);
+                glm::mat3 rot(1.0f);
+                if (lx > 1e-6f && ly > 1e-6f && lz > 1e-6f)
+                {
+                    rot[0] = x / lx;
+                    rot[1] = y / ly;
+                    rot[2] = z / lz;
+                }
+                mMirrorCache.bindRots[i] = glm::normalize(glm::quat_cast(rot));
+            }
+            mMirrorCache.valid = true;
+        }
         ++mRevision;
     }
 
@@ -489,10 +559,11 @@ namespace RAnimation
             mChains.push_back(std::move(c));
         };
 
-        add3("LeftLeg", "FootL", "thigh_l", "calf_l", "foot_l", glm::vec3(0.0f, 0.0f, 1.0f), 1.0f);
-        add3("RightLeg", "FootR", "thigh_r", "calf_r", "foot_r", glm::vec3(0.0f, 0.0f, 1.0f), 1.0f);
-        add3("LeftArm", "HandL", "upperarm_l", "lowerarm_l", "hand_l", glm::vec3(0.0f, 0.0f, -1.0f), 1.0f);
-        add3("RightArm", "HandR", "upperarm_r", "lowerarm_r", "hand_r", glm::vec3(0.0f, 0.0f, -1.0f), 1.0f);
+        // Canonical -Z forward: knees bend forward (-Z), elbows bend backward (+Z).
+        add3("LeftLeg", "FootL", "thigh_l", "calf_l", "foot_l", glm::vec3(0.0f, 0.0f, -1.0f), 1.0f);
+        add3("RightLeg", "FootR", "thigh_r", "calf_r", "foot_r", glm::vec3(0.0f, 0.0f, -1.0f), 1.0f);
+        add3("LeftArm", "HandL", "upperarm_l", "lowerarm_l", "hand_l", glm::vec3(0.0f, 0.0f, 1.0f), 1.0f);
+        add3("RightArm", "HandR", "upperarm_r", "lowerarm_r", "hand_r", glm::vec3(0.0f, 0.0f, 1.0f), 1.0f);
 
         {
             IKChainDesc look;

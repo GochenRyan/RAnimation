@@ -102,6 +102,15 @@ namespace RAnimation
     {
         ed::Config config;
         config.SettingsFile = nullptr; // positions are persisted in the .animgraph.usda, not an ini
+        // Extended zoom-out levels so large 50+ node graphs (e.g. ual_character_ik) AutoFit completely,
+        // while preserving imgui-node-editor's full 8.0x maximum zoom-in range.
+        static constexpr float kZoomLevels[] = {
+                0.04f, 0.06f, 0.08f, 0.10f, 0.14f, 0.20f, 0.25f, 0.33f, 0.50f,
+                0.75f, 1.0f, 1.25f, 1.50f, 2.0f, 2.5f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f};
+        for (float z : kZoomLevels)
+        {
+            config.CustomZoomLevels.push_back(z);
+        }
         mContext = ed::CreateEditor(&config);
         if (!mAsset)
         {
@@ -123,14 +132,24 @@ namespace RAnimation
 
     void AnimGraphPanel::ReloadPresetList()
     {
-        // PresetDir/<family>/*.animgraph.usda. Files directly in PresetDir belong to no family and are
-        // not listed: a graph only makes sense for the skeleton family whose clip names it uses.
+        // PresetDir/<family>/*.animgraph.usda plus optional ExtraPresetDirs (primary directory wins on same filename).
         mFamilies.clear();
         mPresetFiles.clear();
-        std::error_code ec;
-        if (!PresetDir.empty() && std::filesystem::is_directory(PresetDir, ec))
+        std::map<std::string, std::vector<std::string>> seenNamesByFamily;
+        std::vector<std::string> roots;
+        if (!PresetDir.empty()) roots.push_back(PresetDir);
+        for (const std::string& extra : ExtraPresetDirs)
         {
-            for (const auto& familyEntry : std::filesystem::directory_iterator(PresetDir, ec))
+            if (!extra.empty() && extra != PresetDir) roots.push_back(extra);
+        }
+        std::error_code ec;
+        for (const std::string& root : roots)
+        {
+            if (!std::filesystem::is_directory(root, ec))
+            {
+                continue;
+            }
+            for (const auto& familyEntry : std::filesystem::directory_iterator(root, ec))
             {
                 if (!familyEntry.is_directory())
                 {
@@ -138,19 +157,30 @@ namespace RAnimation
                 }
                 const std::string family = familyEntry.path().filename().generic_string();
                 std::vector<std::string>& files = mPresetFiles[family];
+                std::vector<std::string>& seen = seenNamesByFamily[family];
                 for (const auto& entry : std::filesystem::directory_iterator(familyEntry.path(), ec))
                 {
                     const std::string name = entry.path().filename().generic_string();
-                    if (entry.is_regular_file() && name.size() > 15 && name.compare(name.size() - 15, 15, ".animgraph.usda") == 0)
+                    if (entry.is_regular_file() && name.size() > 15 &&
+                        name.compare(name.size() - 15, 15, ".animgraph.usda") == 0)
                     {
-                        files.push_back(entry.path().generic_string());
+                        if (std::find(seen.begin(), seen.end(), name) == seen.end())
+                        {
+                            seen.push_back(name);
+                            files.push_back(entry.path().generic_string());
+                        }
                     }
                 }
-                std::sort(files.begin(), files.end());
-                mFamilies.push_back(family);
             }
-            std::sort(mFamilies.begin(), mFamilies.end());
         }
+        for (auto& [family, files] : mPresetFiles)
+        {
+            std::sort(files.begin(), files.end(), [](const std::string& a, const std::string& b)
+                      { return std::filesystem::path(a).filename().generic_string() <
+                               std::filesystem::path(b).filename().generic_string(); });
+            mFamilies.push_back(family);
+        }
+        std::sort(mFamilies.begin(), mFamilies.end());
         bPresetListLoaded = true;
     }
 
@@ -198,8 +228,35 @@ namespace RAnimation
         mGraph.FromGraphDesc(mAsset->EditorDesc, mAsset->Layout);
         mPresetDoc = mAsset->Doc;
         FilePath = mAsset->Path;
+        mLastNodeSizes.clear();
+        bPendingAutoLayoutCommit = false;
+        if (mAsset->Layout.NodePos.size() < mGraph.Nodes.size() || mGraph.HasOverlaps())
+        {
+            mGraph.AutoLayout();
+            bAutoLayoutAfterMeasure = true;
+            bCheckOverlapAfterMeasure = false;
+        }
+        else
+        {
+            bAutoLayoutAfterMeasure = false;
+            bCheckOverlapAfterMeasure = true;
+        }
         NotifyGraphReplaced();
         RefreshGpuPlan();
+        mNavigateFrames = 3;
+    }
+
+    void AnimGraphPanel::ShowAsset(std::shared_ptr<AnimGraphAsset> asset)
+    {
+        if (!asset) return;
+        if (asset != mAsset)
+        {
+            ReplaceGraph(std::move(asset));
+        }
+        else
+        {
+            FrameAll();
+        }
     }
 
     std::shared_ptr<AnimGraphAsset> AnimGraphPanel::LoadGraphFile(const std::string& path)
@@ -529,6 +586,45 @@ namespace RAnimation
             FilePath.clear();
         }
         ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Auto Layout"))
+        {
+            bool allMeasuredNow = !mGraph.Nodes.empty();
+            for (const EditorNode& n : mGraph.Nodes)
+            {
+                auto it = mLastNodeSizes.find(n.Id);
+                if (it == mLastNodeSizes.end() || it->second.x <= 16.0f || it->second.y <= 16.0f)
+                {
+                    allMeasuredNow = false;
+                    break;
+                }
+            }
+            if (allMeasuredNow)
+            {
+                if (editMode) BeginEdit();
+                mGraph.AutoLayout(&mLastNodeSizes);
+                bAutoLayoutAfterMeasure = false;
+                bCheckOverlapAfterMeasure = false;
+                bPendingAutoLayoutCommit = false;
+                NotifyGraphReplaced();
+                mNavigateFrames = 3;
+                if (editMode) CommitEdit(sceneEditor, "Auto Layout");
+            }
+            else
+            {
+                // Wait for the first rendered frame to measure exact node sizes, then apply & commit once.
+                bAutoLayoutAfterMeasure = true;
+                bCheckOverlapAfterMeasure = false;
+                bPendingAutoLayoutCommit = editMode;
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Auto Fit"))
+        {
+            mNavigateFrames = 1;
+        }
+        ImGui::SameLine();
+        ImGui::Checkbox("Follow selected", &bFollowSelectedInstance);
         ImGui::SameLine();
         ImGui::Checkbox("GPU overlay", &bShowGpuOverlay);
         ImGui::SameLine();
@@ -996,24 +1092,78 @@ namespace RAnimation
 
         if (!bVisible || mContext == nullptr)
         {
+            mWasVisible = false;
             return;
+        }
+        const bool justOpened = !mWasVisible;
+        if (mFocusWindow > 0)
+        {
+            ImGui::SetNextWindowFocus();
+            --mFocusWindow;
         }
         ImGui::SetNextWindowSize(ImVec2(900.0f, 560.0f), ImGuiCond_FirstUseEver);
         if (!ImGui::Begin("AnimGraph Editor", &bVisible))
         {
+            mWasVisible = false;
             ImGui::End();
             return;
         }
+        mWasVisible = true;
+        if (justOpened)
+        {
+            mNavigateFrames = std::max(mNavigateFrames, 3);
+        }
 
         ModelAndInstanceData& scene = sceneEditor.ModelData();
-        ModelInstance* selected = nullptr;
+        std::shared_ptr<ModelInstance> selectedShared;
         if (scene.miSelectedInstance >= 0 &&
             scene.miSelectedInstance < static_cast<int>(scene.miModelInstances.size()))
         {
-            selected = scene.miModelInstances[static_cast<size_t>(scene.miSelectedInstance)].get();
+            selectedShared = scene.miModelInstances[static_cast<size_t>(scene.miSelectedInstance)];
         }
+        ModelInstance* selected = selectedShared.get();
         const bool editMode = sceneEditor.IsEditMode();
         FollowModelFamily(selected != nullptr ? selected->GetModel()->GetAssetFamily() : std::string());
+
+        // Automatically display the selected character's current AnimGraph whenever selection or asset changes.
+        if (bFollowSelectedInstance)
+        {
+            std::shared_ptr<AnimGraphAsset> instAsset;
+            if (selected != nullptr)
+            {
+                instAsset = selected->GetGraphAsset();
+                if (!instAsset && selected->GetGraph() != nullptr)
+                {
+                    std::shared_ptr<AnimGraphAsset> liveAsset = selected->GetGraph()->Asset();
+                    if (liveAsset && !liveAsset->bImplicit)
+                    {
+                        instAsset = liveAsset;
+                    }
+                }
+            }
+            const std::shared_ptr<const ModelInstance> prevInst = mFollowedInstance.lock();
+            const std::shared_ptr<AnimGraphAsset> prevAsset = mFollowedAsset.lock();
+            const bool sameInstance = (prevInst.get() == selected) && (prevInst != nullptr || selected == nullptr);
+            if (instAsset && !instAsset->bImplicit)
+            {
+                if (!sameInstance || prevAsset != instAsset)
+                {
+                    mFollowedInstance = selectedShared;
+                    mFollowedAsset = instAsset;
+                    if (instAsset != mAsset)
+                    {
+                        ReplaceGraph(instAsset);
+                        mStatusMessage = fmt::format("showing '{}' (selected character)", instAsset->Name);
+                        mStatusIsError = false;
+                    }
+                }
+            }
+            else if (!sameInstance)
+            {
+                mFollowedInstance = selectedShared;
+                mFollowedAsset.reset();
+            }
+        }
 
         DrawToolbar(sceneEditor);
         if (!mStatusMessage.empty())
@@ -1047,12 +1197,54 @@ namespace RAnimation
         HandleCreation(sceneEditor, editMode);
         HandleDeletion(sceneEditor, editMode);
 
-        // Read positions back so Save/Apply persist where the user left the nodes.
-        for (EditorNode& node : mGraph.Nodes)
+        // Capture exact rendered node dimensions and refine layout once sizes are known (zero overlaps guaranteed).
+        bool allMeasured = !mGraph.Nodes.empty();
+        for (const EditorNode& node : mGraph.Nodes)
         {
-            const ImVec2 pos = ed::GetNodePosition(ed::NodeId(static_cast<uintptr_t>(node.Id)));
-            node.PosX = pos.x;
-            node.PosY = pos.y;
+            const ImVec2 sz = ed::GetNodeSize(ed::NodeId(static_cast<uintptr_t>(node.Id)));
+            if (sz.x > 16.0f && sz.y > 16.0f)
+            {
+                mLastNodeSizes[node.Id] = glm::vec2(sz.x, sz.y);
+            }
+            else
+            {
+                allMeasured = false;
+            }
+        }
+
+        if ((bAutoLayoutAfterMeasure || bCheckOverlapAfterMeasure) && allMeasured)
+        {
+            const bool needRelayout = bAutoLayoutAfterMeasure || mGraph.HasOverlaps(&mLastNodeSizes);
+            const bool commitUndo = bPendingAutoLayoutCommit && editMode;
+            bAutoLayoutAfterMeasure = false;
+            bCheckOverlapAfterMeasure = false;
+            bPendingAutoLayoutCommit = false;
+            if (needRelayout)
+            {
+                if (commitUndo) BeginEdit();
+                mGraph.AutoLayout(&mLastNodeSizes);
+                for (const EditorNode& node : mGraph.Nodes)
+                {
+                    ed::SetNodePosition(ed::NodeId(static_cast<uintptr_t>(node.Id)), ImVec2(node.PosX, node.PosY));
+                }
+                if (commitUndo) CommitEdit(sceneEditor, "Auto Layout");
+                mNavigateFrames = std::max(mNavigateFrames, 2);
+            }
+        }
+        else
+        {
+            // Read positions back so Save/Apply persist where the user left the nodes.
+            for (EditorNode& node : mGraph.Nodes)
+            {
+                const ImVec2 pos = ed::GetNodePosition(ed::NodeId(static_cast<uintptr_t>(node.Id)));
+                node.PosX = pos.x;
+                node.PosY = pos.y;
+            }
+        }
+
+        if (mNavigateFrames > 0 && --mNavigateFrames == 0)
+        {
+            ed::NavigateToContent(0.0f);
         }
 
         ed::End();

@@ -25,6 +25,10 @@ namespace RAnimation
     private:
         nri::Pipeline* mPipeline = nullptr;
         nri::Pipeline* mCrowdPipeline = nullptr; // tier C: per-track bone matrices x per-instance world
+        nri::Pipeline* mWireframePipeline = nullptr;
+        nri::Pipeline* mCrowdWireframePipeline = nullptr;
+        nri::Pipeline* mWireframeOverlayPipeline = nullptr;
+        nri::Pipeline* mCrowdWireframeOverlayPipeline = nullptr;
         std::vector<nri::DescriptorSet*> mDescriptorSets;
 
         BufferHandle mCameraBuffer{};

@@ -12,7 +12,7 @@ namespace RAnimation
 
     // ---- Layer 1: Core IK Solvers ------------------------------------------------------------------------
 
-    // Analytical Two-Bone IK (exact law of cosines + softExtensionStart + Pole Vector + optional ground/rot align).
+    // Analytical Two-Bone IK (exact law of cosines + softExtensionStart + Pole Vector + optional split Pitch/Roll ground align).
     IKSolverTelemetry SolveTwoBoneIK(const Model& model,
                                      const IKRigAsset& rig,
                                      const IKChainDesc& chain,
@@ -20,7 +20,8 @@ namespace RAnimation
                                      const glm::mat4& instanceWorldInv,
                                      Pose& inoutPose,
                                      bool alignGroundNormal = false,
-                                     float maxFootTiltRad = 0.61f);
+                                     float maxFootPitchRad = 0.61f,
+                                     float maxFootRollRad = -1.0f);
 
     // Multi-bone weighted Aim / Look-At IK (deadZone, fadeOut, clampAngle, upAxis stabilization, per-bone limits).
     IKSolverTelemetry SolveAimIK(const Model& model,
@@ -86,5 +87,6 @@ namespace RAnimation
                                    const glm::mat4& instanceWorldInv,
                                    Pose& inoutPose,
                                    bool alignGroundNormal = false,
-                                   float maxFootTiltRad = 0.61f);
+                                   float maxFootPitchRad = 0.61f,
+                                   float maxFootRollRad = -1.0f);
 } // namespace RAnimation

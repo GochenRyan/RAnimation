@@ -83,6 +83,7 @@ namespace RAnimation
         mEvents.clear();
         mPendingEvents.clear();
         mStaticTags.clear();
+        mStaticRamps.clear();
         mStaticsSignature.clear();
         mLodPathsSignature.clear();
         mAvailableLods.clear();
@@ -435,14 +436,18 @@ namespace RAnimation
         mMerger.Apply(raw, [this](uint32_t owner) { return OwnerInfo(owner); }, mEvents);
     }
 
-    bool CollisionSystem::RayCastTerrain(const glm::vec3& from, const glm::vec3& to, TerrainRayHit& outHit, bool recordForDebug)
+    bool CollisionSystem::RayCastTerrain(const glm::vec3& from,
+                                         const glm::vec3& to,
+                                         TerrainRayHit& outHit,
+                                         bool recordForDebug,
+                                         bool includeRamps)
     {
         if (!mWorld.IsInitialized())
         {
             outHit = TerrainRayHit{};
             return false;
         }
-        if (!mWorld.RayCastTerrain(from, to, outHit))
+        if (!mWorld.RayCastTerrain(from, to, outHit, includeRamps))
         {
             return false;
         }
@@ -460,15 +465,84 @@ namespace RAnimation
         return true;
     }
 
+    bool CollisionSystem::SphereCastTerrain(const glm::vec3& from,
+                                            const glm::vec3& to,
+                                            float radius,
+                                            TerrainRayHit& outHit,
+                                            bool includeRamps) const
+    {
+        if (!mWorld.IsInitialized())
+        {
+            outHit = TerrainRayHit{};
+            return false;
+        }
+        return mWorld.SphereCastTerrain(from, to, radius, outHit, includeRamps);
+    }
+
+    bool CollisionSystem::QueryGroundSupport(const glm::vec3& from,
+                                             const glm::vec3& to,
+                                             TerrainRayHit& outHit,
+                                             bool recordForDebug,
+                                             bool includeRamps)
+    {
+        if (!mWorld.IsInitialized())
+        {
+            outHit = TerrainRayHit{};
+            return false;
+        }
+        if (!mWorld.QueryGroundSupport(from, to, mSettings.maxSlopeAngleDeg, outHit, includeRamps))
+        {
+            return false;
+        }
+        if (recordForDebug && outHit.hasTriangle && mRayTerrainTris.size() < 256)
+        {
+            const float minGroundNormalY = std::cos(glm::radians(std::clamp(mSettings.maxSlopeAngleDeg, 0.0f, 89.0f)));
+            TerrainTriangleHit tri;
+            tri.v0 = outHit.v0;
+            tri.v1 = outHit.v1;
+            tri.v2 = outHit.v2;
+            tri.normal = outHit.normal;
+            tri.isGround = outHit.normal.y >= minGroundNormalY;
+            mRayTerrainTris.push_back(tri);
+        }
+        return true;
+    }
+
+    void CollisionSystem::CapsuleSweepMove(const glm::vec3& startFootPos,
+                                           const glm::vec3& desiredDeltaXZ,
+                                           float radius,
+                                           float totalHeight,
+                                           float maxStepHeight,
+                                           float maxSlopeAngleDeg,
+                                           bool grounded,
+                                           CapsuleSweepResult& out) const
+    {
+        if (!mWorld.IsInitialized())
+        {
+            out = CapsuleSweepResult{};
+            out.endFootPos = startFootPos + glm::vec3(desiredDeltaXZ.x, 0.0f, desiredDeltaXZ.z);
+            return;
+        }
+        mWorld.CapsuleSweepMove(startFootPos, desiredDeltaXZ, radius, totalHeight, maxStepHeight, maxSlopeAngleDeg, grounded, out);
+    }
+
     ContactOwnerInfo CollisionSystem::OwnerInfo(uint32_t owner) const
     {
         ContactOwnerInfo info;
         if ((owner & kStaticOwnerBit) != 0)
         {
-            const uint32_t index = owner & ~kStaticOwnerBit;
-            info.valid = index < mStaticTags.size();
+            const uint32_t payload = owner & ~kStaticOwnerBit;
+            constexpr uint32_t kDynamicObstacleBit = 0x20000000u;
+            if ((payload & kDynamicObstacleBit) != 0)
+            {
+                info.valid = true;
+                info.isStatic = true;
+                info.tag = StaticColliderTag::Obstacle;
+                return info;
+            }
+            info.valid = payload < mStaticTags.size();
             info.isStatic = true;
-            info.tag = info.valid ? mStaticTags[index] : StaticColliderTag::Obstacle;
+            info.tag = info.valid ? mStaticTags[payload] : StaticColliderTag::Obstacle;
             return info;
         }
         const ModelInstance* instance = InstanceForSlot(owner);
@@ -492,6 +566,7 @@ namespace RAnimation
         {
             return;
         }
+
         std::string pathsSig;
         for (const StaticLayer& layer : scene.miStaticLayers)
         {
@@ -503,12 +578,11 @@ namespace RAnimation
             mAvailableLods.clear();
             for (const StaticLayer& layer : scene.miStaticLayers)
             {
-                if (!layer.statics.colliders.empty() || layer.model == nullptr)
+                if (layer.model == nullptr)
                 {
                     continue;
                 }
-                const std::vector<std::string> variants = QueryUsdLodVariants(layer.path);
-                for (const std::string& v : variants)
+                for (const std::string& v : QueryUsdLodVariants(layer.path))
                 {
                     if (std::find(mAvailableLods.begin(), mAvailableLods.end(), v) == mAvailableLods.end())
                     {
@@ -520,7 +594,7 @@ namespace RAnimation
             {
                 const bool hasTerrainLayer = std::any_of(scene.miStaticLayers.begin(),
                                                          scene.miStaticLayers.end(),
-                                                         [](const StaticLayer& l) { return l.statics.colliders.empty() && l.model != nullptr; });
+                                                         [](const StaticLayer& l) { return l.model != nullptr; });
                 if (hasTerrainLayer)
                 {
                     mAvailableLods.push_back("LOD0");
@@ -566,6 +640,7 @@ namespace RAnimation
         std::vector<StaticBoxDesc> boxes;
         std::vector<StaticMeshDesc> meshes;
         mStaticTags.clear();
+        mStaticRamps.clear();
         boxes.reserve(boxCount);
         for (const StaticLayer& layer : scene.miStaticLayers)
         {
@@ -575,13 +650,18 @@ namespace RAnimation
                 b.center = c.box.center;
                 b.rotation = c.box.rotation;
                 b.halfExtents = c.box.halfExtents;
+                b.isRamp = (c.tag == StaticColliderTag::StairRamp);
+                if (b.isRamp)
+                {
+                    mStaticRamps.push_back(b);
+                }
                 boxes.push_back(b);
                 mStaticTags.push_back(c.tag);
             }
         }
         for (const StaticLayer& layer : scene.miStaticLayers)
         {
-            if (!layer.statics.colliders.empty() || layer.model == nullptr)
+            if (layer.model == nullptr)
             {
                 continue;
             }
@@ -601,14 +681,25 @@ namespace RAnimation
         {
             fmt::print(stderr, "CollisionSystem: static level: {}\n", error);
             mStaticTags.clear();
+            mStaticRamps.clear();
             return;
         }
-        fmt::print("CollisionSystem: {} static box(es), {} terrain mesh(es) [{} | {} tris | {:.2f} ms]\n",
+        fmt::print("CollisionSystem: {} static box(es) ({} stair ramp(s)), {} terrain mesh(es) [{} | {} tris | {:.2f} ms]\n",
                    boxes.size(),
+                   mStaticRamps.size(),
                    meshes.size(),
                    selectedLod.empty() ? "none" : selectedLod,
                    mWorld.StaticTriangleCount(),
                    mWorld.LastStaticBuildMs());
+    }
+
+    void CollisionSystem::SyncDynamicObstacles(std::span<const StaticBoxDesc> boxes)
+    {
+        if (!mWorld.IsInitialized())
+        {
+            return;
+        }
+        mWorld.SyncDynamicObstacles(boxes);
     }
 
     std::span<const CollisionPush> CollisionSystem::Resolve()
@@ -726,7 +817,8 @@ namespace RAnimation
         mLastTerrainTrianglesDrawn = 0;
         mTiming.drawUs = 0.0;
         if (!mWorld.IsInitialized() ||
-            (!mSettings.showAABB && !mSettings.showShapes && !mSettings.showRootCapsules && !mSettings.showTerrainTriangles))
+            (!mSettings.showAABB && !mSettings.showShapes && !mSettings.showRootCapsules &&
+             !mSettings.showTerrainTriangles && !mSettings.showStairRamps))
         {
             return;
         }
@@ -817,6 +909,25 @@ namespace RAnimation
             for (const TerrainTriangleHit& tri : mRayTerrainTris)
             {
                 drawTri(tri);
+            }
+        }
+        if (mSettings.showStairRamps && !mStaticRamps.empty())
+        {
+            const glm::vec3 rampColor(0.10f, 0.95f, 0.65f);
+            for (const StaticBoxDesc& ramp : mStaticRamps)
+            {
+                if (out.vertices.size() + 24 > kMaxLineVertices)
+                {
+                    ++mLinesDropped;
+                    break;
+                }
+                CollisionShapeDesc desc;
+                desc.type = CollisionShapeDesc::Type::Box;
+                desc.halfExtents = ramp.halfExtents;
+                CollisionShapePose pose;
+                pose.position = ramp.center;
+                pose.rotation = ramp.rotation;
+                AppendShapeWireframe(out, desc, pose, rampColor);
             }
         }
         mTiming.drawUs = MicrosSince(t0);

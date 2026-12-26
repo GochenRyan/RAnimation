@@ -40,6 +40,9 @@ namespace RAnimation
         // target (head joint / bounds). Call after AnimationSystem::Update and before Draw.
         void UpdateActiveCamera(float deltaTime, ModelAndInstanceData& modInstData);
 
+        // Optional static-geometry raycast hook for ThirdPerson Spring Arm collision pull-in.
+        void SetCameraOcclusionQuery(CameraOcclusionFn fn) { mCameraOcclusion = std::move(fn); }
+
         // Renders one frame of the given scene. The Renderer holds no scene/editor state of its own;
         // the caller (Application) owns the scene data and the UI build.
         bool Draw(float deltaTime, ModelAndInstanceData& modInstData);
@@ -56,6 +59,12 @@ namespace RAnimation
 
         void WaitIdle();
         RRenderData& GetRenderData() { return mRenderData; }
+
+        // Engine-native GPU swapchain readback to PNG (zero OS screenshot / focus dependency).
+        // When includeUi == false (default), captures right after PostProcess and before ImguiPass.
+        void RequestFrameCapture(const std::string& pngPath, bool includeUi = false);
+        // Waits for the GPU and writes all queued frame captures to disk.
+        void FlushFrameCaptures();
 
         // Smoke-test parity check: reads one instance's skinning matrices back from the last frame and
         // compares them with the CPU evaluation of the same pose (see RendererVerify.cpp).
@@ -99,11 +108,35 @@ namespace RAnimation
         void resolvePendingReadback(ModelAndInstanceData& modInstData);
         void recordPickReadback(nri::CommandBuffer& commandBuffer);
 
+        // Full-frame PNG capture readback ring (lazily allocated on first RequestFrameCapture).
+        struct FrameCaptureSlot
+        {
+            nri::Buffer* readbackBuffer = nullptr;
+            nri::Memory* readbackMemory = nullptr;
+            uint32_t width = 0;
+            uint32_t height = 0;
+            uint32_t rowPitch = 0;
+            nri::Format format = nri::Format::UNKNOWN;
+            bool hasResult = false;
+            std::string outputPath;
+        };
+        bool ensureFrameCaptureResources(uint32_t width, uint32_t height, uint32_t rowPitch);
+        void destroyFrameCaptureResources();
+        void recordFrameCapture(nri::CommandBuffer& commandBuffer, nri::Texture* colorTex, nri::Format colorFmt);
+        void resolveFrameCaptureSlot(uint32_t slotIndex);
+
         void updateTriangleCount(const ModelAndInstanceData& modInstData);
 
         void latencySleep(uint32_t frameIndex);
 
         bool mFreeCameraUpdatedThisFrame = false;
+        bool mThirdPersonInputAppliedThisFrame = false;
+        CameraOcclusionFn mCameraOcclusion;
+
+        bool mCapturePending = false;
+        bool mCaptureIncludeUi = false;
+        std::string mCapturePendingPath;
+        std::vector<FrameCaptureSlot> mCaptureSlots;
 
         bool recordCommandBuffer();
 

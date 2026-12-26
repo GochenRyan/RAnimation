@@ -16,6 +16,92 @@ def Xform "Contact_Lab" (
 {
     def Scope "IKMarkers"
     {
+        def Xform "LADDER_Station10_0"
+        {
+            custom int ranim:index = 0
+            custom string ranim:marker = "ladder"
+            custom float ranim:radius = 0.019
+            custom string ranim:route = "Station10"
+            custom float ranim:rungSpacing = 0.3
+            custom float ranim:topOffset = 0.58
+            custom float ranim:width = 0.52
+            double3 xformOp:translate = (-4.9, 0.306, -6.6000000000000005)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "LADDER_Station10_1"
+        {
+            custom int ranim:index = 1
+            custom string ranim:marker = "ladder"
+            custom float ranim:radius = 0.019
+            custom string ranim:route = "Station10"
+            custom float ranim:rungSpacing = 0.3
+            custom float ranim:topOffset = 0.58
+            custom float ranim:width = 0.52
+            double3 xformOp:translate = (-4.9, 2.406, -6.6000000000000005)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "RAIL_Stair09_L_0"
+        {
+            custom int ranim:index = 0
+            custom string ranim:marker = "handrail"
+            custom float ranim:radius = 0.032
+            custom string ranim:route = "Stair09_L"
+            double3 xformOp:translate = (-10.52, 1.076, -5.355)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "RAIL_Stair09_L_1"
+        {
+            custom int ranim:index = 1
+            custom string ranim:marker = "handrail"
+            custom float ranim:radius = 0.032
+            custom string ranim:route = "Stair09_L"
+            double3 xformOp:translate = (-10.52, 1.876, -6.805)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "RAIL_Stair09_L_2"
+        {
+            custom int ranim:index = 2
+            custom string ranim:marker = "handrail"
+            custom float ranim:radius = 0.032
+            custom string ranim:route = "Stair09_L"
+            double3 xformOp:translate = (-10.52, 1.876, -7.92)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "RAIL_Stair09_R_0"
+        {
+            custom int ranim:index = 0
+            custom string ranim:marker = "handrail"
+            custom float ranim:radius = 0.032
+            custom string ranim:route = "Stair09_R"
+            double3 xformOp:translate = (-9.08, 1.076, -5.355)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "RAIL_Stair09_R_1"
+        {
+            custom int ranim:index = 1
+            custom string ranim:marker = "handrail"
+            custom float ranim:radius = 0.032
+            custom string ranim:route = "Stair09_R"
+            double3 xformOp:translate = (-9.08, 1.876, -6.805)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "RAIL_Stair09_R_2"
+        {
+            custom int ranim:index = 2
+            custom string ranim:marker = "handrail"
+            custom float ranim:radius = 0.032
+            custom string ranim:route = "Stair09_R"
+            double3 xformOp:translate = (-9.08, 1.876, -7.92)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
         def Xform "Station01_Stairs"
         {
             custom string ranim:ikStation = "FootIK_Stairs"
@@ -54,7 +140,7 @@ def Xform "Contact_Lab" (
         def Xform "Station07_Door"
         {
             custom string ranim:ikStation = "HandIK_DoorHandle"
-            double3 xformOp:translate = (3.3, 1.016, -1.115)
+            double3 xformOp:translate = (3.3000000000000003, 1.016, -1.115)
             uniform token[] xformOpOrder = ["xformOp:translate"]
         }
 
@@ -68,7 +154,7 @@ def Xform "Contact_Lab" (
         def Xform "Station09_Railway"
         {
             custom string ranim:ikStation = "HandIK_Handrail"
-            double3 xformOp:translate = (-9.8, 0.95, -6.2)
+            double3 xformOp:translate = (-9.8, 0.9500000000000001, -6.2)
             uniform token[] xformOpOrder = ["xformOp:translate"]
         }
 
@@ -82,7 +168,7 @@ def Xform "Contact_Lab" (
         def Xform "Station11_Vault"
         {
             custom string ranim:ikStation = "HandIK_Vault"
-            double3 xformOp:translate = (0, 0.82, -6.2)
+            double3 xformOp:translate = (0, 0.8300000000000001, -6.57)
             uniform token[] xformOpOrder = ["xformOp:translate"]
         }
 
@@ -105,6 +191,46 @@ def Xform "Contact_Lab" (
             custom string ranim:ikStation = "LookAt_GazeCenter"
             double3 xformOp:translate = (-3, 1.55, -0.45)
             uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+    }
+
+    def Scope "Colliders"
+    {
+        uniform token purpose = "guide"
+        token visibility = "invisible"
+
+        def Mesh "COL_StairRamp_01"
+        {
+            float3[] extent = [(-0.8, -0.03, -0.9936297), (0.8, 0.03, 0.9936297)]
+            int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+            int[] faceVertexIndices = [0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 2, 3, 7, 6, 0, 4, 7, 3, 1, 2, 6, 5]
+            uniform token orientation = "rightHanded"
+            point3f[] points = [(-0.8, -0.03, -0.9936297), (0.8, -0.03, -0.9936297), (0.8, 0.03, -0.9936297), (-0.8, 0.03, -0.9936297), (-0.8, -0.03, 0.9936297), (0.8, -0.03, 0.9936297), (0.8, 0.03, 0.9936297), (-0.8, 0.03, 0.9936297)]
+            uniform token purpose = "guide"
+            custom string ranim:collider = "box"
+            custom string ranim:collisionTag = "stair_ramp"
+            custom bool ranim:noDecimate = 1
+            token visibility = "invisible"
+            float3 xformOp:rotateXYZ = (28.886581, 0, 0)
+            double3 xformOp:translate = (-9, 0.4632349802153033, 5.797439989084305)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+        }
+
+        def Mesh "COL_StairRamp_09"
+        {
+            float3[] extent = [(-0.8, -0.03, -0.9936297), (0.8, 0.03, 0.9936297)]
+            int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+            int[] faceVertexIndices = [0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 2, 3, 7, 6, 0, 4, 7, 3, 1, 2, 6, 5]
+            uniform token orientation = "rightHanded"
+            point3f[] points = [(-0.8, -0.03, -0.9936297), (0.8, -0.03, -0.9936297), (0.8, 0.03, -0.9936297), (-0.8, 0.03, -0.9936297), (-0.8, -0.03, 0.9936297), (0.8, -0.03, 0.9936297), (0.8, 0.03, 0.9936297), (-0.8, 0.03, 0.9936297)]
+            uniform token purpose = "guide"
+            custom string ranim:collider = "box"
+            custom string ranim:collisionTag = "stair_ramp"
+            custom bool ranim:noDecimate = 1
+            token visibility = "invisible"
+            float3 xformOp:rotateXYZ = (28.886581, 0, 0)
+            double3 xformOp:translate = (-9.8, 0.4632349802153033, -5.802560010915695)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
         }
     }
     variantSet "lod" = {

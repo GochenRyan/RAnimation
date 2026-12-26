@@ -6,6 +6,9 @@
 #include <unordered_map>
 #include <vector>
 
+#include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
+
 #include <IK/IKTypes.h>
 
 namespace RAnimation
@@ -17,6 +20,15 @@ namespace RAnimation
     class IKRigAsset
     {
     public:
+        struct MirrorPoseCache
+        {
+            bool valid = false;
+            int32_t pelvisNode = -1;
+            std::vector<size_t> mirrorIdx;
+            std::vector<glm::mat4> bindGlobals;
+            std::vector<glm::quat> bindRots;
+        };
+
         bool LoadFromFile(const std::string& path, std::string& outError);
         bool SaveToFile(const std::string& path, std::string& outError) const;
 
@@ -25,6 +37,7 @@ namespace RAnimation
 
         bool IsValid() const { return mValid; }
         uint64_t Revision() const { return mRevision; }
+        const MirrorPoseCache& MirrorCache() const { return mMirrorCache; }
         const std::string& Path() const { return mPath; }
         const std::string& SkeletonName() const { return mSkeletonName; }
 
@@ -65,5 +78,6 @@ namespace RAnimation
         std::vector<IKJointLimit> mJointLimits;
         std::vector<int32_t> mLimitIndexByNode; // nodeIndex -> index in mJointLimits (-1 if none)
         std::vector<IKChainDesc> mChains;
+        MirrorPoseCache mMirrorCache;
     };
 } // namespace RAnimation

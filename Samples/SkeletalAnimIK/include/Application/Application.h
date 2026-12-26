@@ -15,6 +15,7 @@
 #include <Collision/CollisionSystem.h>
 #include <IK/IKInteractionSystem.h>
 #include <IK/IKSystem.h>
+#include <Tools/GhostReplaySystem.h>
 
 namespace RAnimation
 {
@@ -44,6 +45,16 @@ namespace RAnimation
         uint64_t selectEntity = 0;         // select this entity's instance at start (cameras / editor follow it)
         bool viewMode = false;             // start in View mode (agents run; the editor starts in Edit)
         int behaviorBench = 0;             // > 0: spawn this many extra tree agents and time the agent stage
+
+        // Ghost & Replay Analyzer CLI (Agent automation & deterministic A/B regression):
+        std::string replayPath;            // --replay <file.replay.json>
+        std::string replayAbPath;          // --replay-ab <baseline.poses.bin>
+        std::string replayGhostStyle;      // --replay-ghost-style rim|wireframe|both
+        int replayGhostCount = -1;         // --replay-ghost-count <N>
+        std::string replayCaptureDir;      // --replay-capture-dir <dir> (PNG ghost captures)
+        std::string replayVideoPath;       // --replay-video <out.mp4> (ffmpeg H.264 video)
+        std::string replayReportPath;      // --replay-report <out.json> (metrics + assertions)
+        std::string replaySavePosesPath;   // --replay-save-poses <out.poses.bin> (save new baseline)
     };
 
     class Application final
@@ -58,7 +69,7 @@ namespace RAnimation
         void printFrameStats(const char* tag) const;
         void runVerification();
         // Keyboard -> the possessed agent's PlayerInputBuffer (ImGui IO, like the cameras).
-        void updateCharacterInput();
+        void updateCharacterInput(float deltaTime);
         // ApplicationBehavior.cpp: behaviour system setup, the agent stage of a frame, frame-end requests.
         void initBehavior();
         void updateAgents(float deltaTime);
@@ -121,6 +132,48 @@ namespace RAnimation
         void observeBehaviorFrame(int frame);
         void verifyBehaviorSmoke();
 
+        // ApplicationGhostReplay.cpp: deterministic recording, replay, A/B ghosting, PNG & MP4 export, CLI runner.
+        struct CliReplayRunner
+        {
+            bool active = false;
+            std::string captureDir;
+            std::string videoPath;
+            std::string videoTmpDir;
+            std::string reportPath;
+            std::string savePosesPath;
+            int videoFrameCounter = 0;
+            bool inPostCapturePhase = false;
+            size_t postCaptureIndex = 0;
+            std::vector<ReplayCameraPreset> postCaptureQueue;
+            bool finishedAndExit = false;
+        };
+        struct UiVideoExportState
+        {
+            bool active = false;
+            std::string outMp4Path;
+            std::string tmpDir;
+            int startFrame = 0;
+            int endFrame = 0;
+            int cursorFrame = 0;
+            int fps = 60;
+            int frameCounter = 0;
+            GhostDisplayMode savedDisplayMode = GhostDisplayMode::RangeSpread;
+        };
+        bool setupCliReplay(const SmokeTestOptions& options);
+        bool startGhostRecording(const std::string& name, std::string& outStatus);
+        void stopGhostRecording(std::string& outStatus);
+        bool startGhostReplay(std::string& outStatus);
+        void stopGhostReplay(bool enterFrozen, std::string& outStatus);
+        bool startUiVideoExport(const std::string& mp4Path, std::string& outStatus);
+        void applyReplayCamera(const ReplayCameraPreset& cam);
+        void tickGhostReplayPreSimulation(float& ioDeltaTime, bool& outPausedForFrozen);
+        void tickGhostReplayPostAgents();
+        void tickGhostReplayPostAnimation(float deltaTime);
+        void tickGhostReplayPreDraw();
+        bool tickGhostReplayPostDraw(); // returns true when CLI replay runner requests clean exit
+        ModelInstance* findGhostTargetInstance(CharacterController** outController = nullptr);
+        std::vector<ReplayCameraPreset> buildPostCaptureCameras() const;
+
     private:
 
         std::unique_ptr<Renderer> mRenderer = nullptr;
@@ -154,6 +207,17 @@ namespace RAnimation
         IKSystem mIKSystem{};
         // Iter 2: Contact_Lab interaction coordinator (Hand Reach, Root Motion, Motion Warping, dynamic props).
         IKInteractionSystem mIKInteractionSystem{};
+        glm::vec2 mRawPlayerMoveInput = glm::vec2(0.0f); // unprojected raw WASD for 4-way RockFace & Ladder climbing
+        bool mPlayerFastMod = false;                     // Shift/Alt held (e.g. Shift+S fast ladder slide)
+        bool mJumpPressedThisFrame = false;              // Space pressed (e.g. mid-ladder dismount)
+        bool mStationInteractPressedThisFrame = false;
+
+        // Multi-frame Ghosting, Instant Replay, Deterministic Replay, A/B Overlay & Video Export.
+        GhostReplaySystem mGhostReplay{};
+        ReplayBrain* mActiveReplayBrain = nullptr; // non-owning pointer while Replaying (owned by Agent)
+        std::string mCurrentScenePath;
+        CliReplayRunner mCliReplay{};
+        UiVideoExportState mUiVideoExport{};
 
         // Window title without the mode suffix; a "  [edit]" tag is appended while in Edit mode.
         std::string mBaseTitle;

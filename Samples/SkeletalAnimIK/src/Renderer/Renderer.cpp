@@ -14,6 +14,7 @@
 #include <Renderer/Passes/HybridEvalComputePass.h>
 #include <Renderer/Passes/GpuIKComputePass.h>
 #include <Renderer/Passes/BoneMatrixComputePass.h>
+#include <Renderer/Passes/GhostDrawPass.h>
 #include <Renderer/Passes/GizmoDrawPass.h>
 #include <Renderer/Passes/ImguiPass.h>
 #include <Renderer/Passes/OutlinePass.h>
@@ -25,6 +26,8 @@
 #include <Model/Node.h>
 
 using namespace RAnimation;
+
+extern "C" int stbi_write_png(char const* filename, int w, int h, int comp, const void* data, int stride_in_bytes);
 
 #ifndef AI_LOG
 #    define AI_LOG(...)
@@ -220,6 +223,7 @@ bool Renderer::Draw(float deltaTime, ModelAndInstanceData& modInstData)
 
     // Resolve a pick readback issued queuedFrameNum frames ago (its fence has signalled via latencySleep).
     resolvePendingReadback(modInstData);
+    resolveFrameCaptureSlot(mRenderData.queuedFrameIndex);
 
     const uint32_t recycledSemaphoreIndex = mFrameIndex % mRenderData.rdSwapChainTextures.size();
     nri::Fence* acquiredSemaphore = mRenderData.rdSwapChainTextures[recycledSemaphoreIndex].acquireSemaphore;
@@ -439,6 +443,13 @@ bool Renderer::recordCommandBuffer()
         mRenderData.NRI.CmdEndRendering(*queuedFrame.commandBuffer);
     }
 
+    // Optional UI-free scene capture: right after PostProcess and before ImguiPass.
+    if (mCapturePending && !mCaptureIncludeUi && hasSceneGeometry)
+    {
+        SwapChainTexture& scTex = mRenderData.rdSwapChainTextures[queuedFrame.swapChainTextureIndex];
+        recordFrameCapture(*queuedFrame.commandBuffer, scTex.texture, scTex.attachmentFormat);
+    }
+
     if (hasImgui)
     {
         colorAttachment.loadOp = hasSceneGeometry ? nri::LoadOp::LOAD : nri::LoadOp::CLEAR;
@@ -465,6 +476,13 @@ bool Renderer::recordCommandBuffer()
         mRenderData.NRI.CmdSetViewports(*queuedFrame.commandBuffer, &viewport, 1);
         mRenderData.NRI.CmdSetScissors(*queuedFrame.commandBuffer, &scissor, 1);
         mRenderData.NRI.CmdEndRendering(*queuedFrame.commandBuffer);
+    }
+
+    // Optional full-frame capture including ImGui HUD.
+    if (mCapturePending && (mCaptureIncludeUi || !hasSceneGeometry))
+    {
+        SwapChainTexture& scTex = mRenderData.rdSwapChainTextures[queuedFrame.swapChainTextureIndex];
+        recordFrameCapture(*queuedFrame.commandBuffer, scTex.texture, scTex.attachmentFormat);
     }
 
     nri::TextureBarrierDesc endRenderingBarrier = {
@@ -744,6 +762,7 @@ bool Renderer::registerPasses()
     // that SkinnedMeshDrawPass and material descriptor allocation depend on.
     mRenderData.rdPassRegistry.Add<StaticMeshDrawPass>();
     mRenderData.rdPassRegistry.Add<SkinnedMeshDrawPass>();
+    mRenderData.rdPassRegistry.Add<GhostDrawPass>();
     mRenderData.rdPassRegistry.Add<GizmoDrawPass>();
     mRenderData.rdPassRegistry.Add<HybridEvalComputePass>(); // pose evaluation (all tiers), feeds GpuIK & BoneMatrix
     mRenderData.rdPassRegistry.Add<GpuIKComputePass>();      // B-tier post-blend GPU IK (TwoBone/Aim/Twist)
@@ -1239,6 +1258,7 @@ void Renderer::destroySwapchainResources()
         }
     }
     mRenderData.rdPickReadbackSlots.clear();
+    destroyFrameCaptureResources();
 
     if (mRenderData.rdSwapChain != nullptr)
     {
@@ -1299,13 +1319,29 @@ void Renderer::PrepareCameraForScheduling(float deltaTime, const ModelAndInstanc
         }
         rig.free.Update(deltaTime, input, aspect);
         mFreeCameraUpdatedThisFrame = true;
+        mThirdPersonInputAppliedThisFrame = false;
         return;
     }
 
     mFreeCameraUpdatedThisFrame = false;
+    mThirdPersonInputAppliedThisFrame = false;
+
+    // Apply ThirdPerson look + zoom input once here (Phase 1) so TierScheduler frustum culling and
+    // Application::updateCharacterInput's CameraRelative WASD / Aim strafe-lock see zero-frame-lag angles.
+    if (activeType == CameraType::ThirdPerson)
+    {
+        const ImGuiIO& io = ImGui::GetIO();
+        const bool mouseFree = !io.WantCaptureMouse;
+        CameraInput tpInput;
+        tpInput.mouseDelta = glm::vec2(io.MouseDelta.x, io.MouseDelta.y);
+        tpInput.lookActive = mouseFree && io.MouseDown[1];
+        tpInput.scroll = mouseFree ? io.MouseWheel : 0.0f;
+        rig.thirdPerson.ApplyInput(deltaTime, tpInput);
+        mThirdPersonInputAppliedThisFrame = true;
+    }
 
     // Non-mutating preview of the follow camera's viewMatrix for TierScheduler using the follow
-    // target's current root position (does not advance damping or consume mouse delta).
+    // target's current root position (does not advance target damping).
     const int followIndex = modInstData.miFollowInstance;
     if (followIndex < 0 || followIndex >= static_cast<int>(modInstData.miModelInstances.size()))
     {
@@ -1316,7 +1352,11 @@ void Renderer::PrepareCameraForScheduling(float deltaTime, const ModelAndInstanc
     {
         return;
     }
-    const float heightOffset = (activeType == CameraType::Stationary ? 0.9f : 1.55f) * follow->GetScale();
+    const float heightOffset =
+            (activeType == CameraType::Stationary
+                     ? 0.9f
+                     : (activeType == CameraType::ThirdPerson ? rig.thirdPerson.pivotHeight : 1.55f)) *
+            follow->GetScale();
     const glm::vec3 rootAnchor = follow->GetWorldPosition() + glm::vec3(0.0f, heightOffset, 0.0f);
     const glm::vec3 worldUp(0.0f, 1.0f, 0.0f);
 
@@ -1324,10 +1364,11 @@ void Renderer::PrepareCameraForScheduling(float deltaTime, const ModelAndInstanc
     {
         const ThirdPersonCamera& cam = rig.thirdPerson;
         const glm::vec3 targetPos = cam.smoothInit ? cam.smoothedTarget : rootAnchor;
+        const float effDist = cam.smoothInit ? cam.currentArmDistance : cam.distance;
         const float yaw = glm::radians(cam.yawDeg);
-        const float pitch = glm::radians(glm::clamp(cam.pitchDeg, -89.0f, 89.0f));
+        const float pitch = glm::radians(glm::clamp(cam.pitchDeg, -85.0f, 75.0f));
         const glm::vec3 forward(std::cos(pitch) * std::cos(yaw), std::sin(pitch), std::cos(pitch) * std::sin(yaw));
-        const glm::vec3 camPos = targetPos - forward * cam.distance;
+        const glm::vec3 camPos = targetPos - forward * effDist;
         rig.thirdPerson.common.viewMatrix = glm::lookAtRH(camPos, targetPos, worldUp);
     }
     else if (activeType == CameraType::Stationary)
@@ -1413,11 +1454,15 @@ void Renderer::UpdateActiveCamera(float deltaTime, ModelAndInstanceData& modInst
         if (follow)
         {
             target.hasTarget = true;
-            const float headFallbackY = (activeType == CameraType::Stationary ? 0.9f : 1.55f) * follow->GetScale();
-            target.targetWorldPos = follow->GetWorldPosition() + glm::vec3(0.0f, headFallbackY, 0.0f);
+            // ThirdPerson uses a stable shoulder/neck anchor (avoids head-bob jitter and is identical across A/B/C tiers).
+            const float anchorY =
+                    (activeType == CameraType::Stationary
+                             ? 0.9f
+                             : (activeType == CameraType::ThirdPerson ? rig.thirdPerson.pivotHeight : 1.55f)) *
+                    follow->GetScale();
+            target.targetWorldPos = follow->GetWorldPosition() + glm::vec3(0.0f, anchorY, 0.0f);
 
             const bool needsPose = activeType == CameraType::FirstPerson ||
-                                   activeType == CameraType::ThirdPerson ||
                                    activeType == CameraType::Stationary;
             if (needsPose && follow->IsCpuAuthoritative())
             {
@@ -1460,7 +1505,16 @@ void Renderer::UpdateActiveCamera(float deltaTime, ModelAndInstanceData& modInst
         }
     }
 
-    rig.Update(deltaTime, input, target, aspect);
+    if (activeType == CameraType::ThirdPerson && mThirdPersonInputAppliedThisFrame)
+    {
+        rig.thirdPerson.UpdateTargetAndView(deltaTime, target, aspect, mCameraOcclusion);
+        mThirdPersonInputAppliedThisFrame = false;
+    }
+    else
+    {
+        mThirdPersonInputAppliedThisFrame = false;
+        rig.Update(deltaTime, input, target, aspect, mCameraOcclusion);
+    }
 }
 
 void Renderer::FocusCameraOnPoint(const glm::vec3& focusPoint)
@@ -1477,4 +1531,248 @@ void Renderer::FocusCameraOnPoint(const glm::vec3& focusPoint)
     {
         freeCamera.yawDeg += 360.0f;
     }
+}
+
+void Renderer::RequestFrameCapture(const std::string& pngPath, bool includeUi)
+{
+    mCapturePending = !pngPath.empty();
+    mCaptureIncludeUi = includeUi;
+    mCapturePendingPath = pngPath;
+}
+
+void Renderer::FlushFrameCaptures()
+{
+    if (mRenderData.rdGraphicsQueue != nullptr)
+    {
+        NRI_ABORT_ON_FAILURE(mRenderData.NRI.QueueWaitIdle(mRenderData.rdGraphicsQueue));
+    }
+    for (uint32_t i = 0; i < static_cast<uint32_t>(mCaptureSlots.size()); ++i)
+    {
+        resolveFrameCaptureSlot(i);
+    }
+}
+
+bool Renderer::ensureFrameCaptureResources(uint32_t width, uint32_t height, uint32_t rowPitch)
+{
+    const uint32_t queuedFrameNum = mRenderData.GetQueuedFrameNum();
+    if (mCaptureSlots.size() == queuedFrameNum &&
+        !mCaptureSlots.empty() &&
+        mCaptureSlots[0].width == width &&
+        mCaptureSlots[0].height == height &&
+        mCaptureSlots[0].rowPitch == rowPitch)
+    {
+        return true;
+    }
+
+    if (!mCaptureSlots.empty())
+    {
+        FlushFrameCaptures();
+        destroyFrameCaptureResources();
+    }
+
+    const uint64_t bufferSize = static_cast<uint64_t>(rowPitch) * static_cast<uint64_t>(height);
+    if (bufferSize == 0)
+    {
+        return false;
+    }
+
+    mCaptureSlots.resize(queuedFrameNum);
+    for (FrameCaptureSlot& slot : mCaptureSlots)
+    {
+        slot.width = width;
+        slot.height = height;
+        slot.rowPitch = rowPitch;
+        slot.hasResult = false;
+
+        nri::BufferDesc bufferDesc = {};
+        bufferDesc.size = bufferSize;
+        bufferDesc.structureStride = 0;
+        bufferDesc.usage = nri::BufferUsageBits::NONE;
+        NRI_ABORT_ON_FAILURE(mRenderData.NRI.CreateBuffer(*mRenderData.rdDevice, bufferDesc, slot.readbackBuffer));
+
+        nri::ResourceGroupDesc groupDesc = {};
+        groupDesc.memoryLocation = nri::MemoryLocation::HOST_READBACK;
+        groupDesc.bufferNum = 1;
+        groupDesc.buffers = &slot.readbackBuffer;
+        NRI_ABORT_ON_FAILURE(
+                mRenderData.NRI.AllocateAndBindMemory(*mRenderData.rdDevice, groupDesc, &slot.readbackMemory));
+    }
+    return true;
+}
+
+void Renderer::destroyFrameCaptureResources()
+{
+    for (uint32_t i = 0; i < static_cast<uint32_t>(mCaptureSlots.size()); ++i)
+    {
+        if (mCaptureSlots[i].hasResult)
+        {
+            resolveFrameCaptureSlot(i);
+        }
+    }
+    for (FrameCaptureSlot& slot : mCaptureSlots)
+    {
+        if (slot.readbackBuffer != nullptr)
+        {
+            mRenderData.NRI.DestroyBuffer(slot.readbackBuffer);
+        }
+        if (slot.readbackMemory != nullptr)
+        {
+            mRenderData.NRI.FreeMemory(slot.readbackMemory);
+        }
+    }
+    mCaptureSlots.clear();
+}
+
+void Renderer::recordFrameCapture(nri::CommandBuffer& commandBuffer, nri::Texture* colorTex, nri::Format colorFmt)
+{
+    if (!mCapturePending || colorTex == nullptr)
+    {
+        return;
+    }
+
+    const uint32_t width = mRenderData.rdOutputResolution.x;
+    const uint32_t height = mRenderData.rdOutputResolution.y;
+    if (width == 0 || height == 0)
+    {
+        mCapturePending = false;
+        return;
+    }
+
+    const nri::DeviceDesc& deviceDesc = mRenderData.NRI.GetDeviceDesc(*mRenderData.rdDevice);
+    const uint32_t rowAlignment = std::max(1u, deviceDesc.memoryAlignment.uploadBufferTextureRow);
+    const uint32_t rawRowBytes = width * 4u; // 32-bit swapchain formats (R10G10B10A2 / BGRA8 / RGBA8)
+    const uint32_t rowPitch = ((rawRowBytes + rowAlignment - 1u) / rowAlignment) * rowAlignment;
+
+    if (!ensureFrameCaptureResources(width, height, rowPitch))
+    {
+        mCapturePending = false;
+        return;
+    }
+
+    nri::TextureBarrierDesc toCopy = {
+            colorTex,
+            {nri::AccessBits::COLOR_ATTACHMENT, nri::Layout::COLOR_ATTACHMENT, nri::StageBits::COLOR_ATTACHMENT},
+            {nri::AccessBits::COPY_SOURCE, nri::Layout::COPY_SOURCE, nri::StageBits::COPY}};
+    nri::BarrierDesc toCopyDesc = {};
+    toCopyDesc.textures = &toCopy;
+    toCopyDesc.textureNum = 1;
+    mRenderData.NRI.CmdBarrier(commandBuffer, toCopyDesc);
+
+    FrameCaptureSlot& slot = mCaptureSlots[mRenderData.queuedFrameIndex];
+    nri::TextureRegionDesc srcRegion = {};
+    srcRegion.x = 0;
+    srcRegion.y = 0;
+    srcRegion.z = 0;
+    srcRegion.width = static_cast<nri::Dim_t>(width);
+    srcRegion.height = static_cast<nri::Dim_t>(height);
+    srcRegion.depth = 1;
+
+    nri::TextureDataLayoutDesc dstLayout = {};
+    dstLayout.offset = 0;
+    dstLayout.rowPitch = rowPitch;
+    dstLayout.slicePitch = rowPitch * height;
+
+    mRenderData.NRI.CmdReadbackTextureToBuffer(commandBuffer, *slot.readbackBuffer, dstLayout, *colorTex, srcRegion);
+
+    nri::TextureBarrierDesc backToColor = {
+            colorTex,
+            {nri::AccessBits::COPY_SOURCE, nri::Layout::COPY_SOURCE, nri::StageBits::COPY},
+            {nri::AccessBits::COLOR_ATTACHMENT, nri::Layout::COLOR_ATTACHMENT, nri::StageBits::COLOR_ATTACHMENT}};
+    nri::BarrierDesc backDesc = {};
+    backDesc.textures = &backToColor;
+    backDesc.textureNum = 1;
+    mRenderData.NRI.CmdBarrier(commandBuffer, backDesc);
+
+    slot.format = colorFmt;
+    slot.outputPath = std::move(mCapturePendingPath);
+    slot.hasResult = true;
+    mCapturePending = false;
+}
+
+void Renderer::resolveFrameCaptureSlot(uint32_t slotIndex)
+{
+    if (slotIndex >= mCaptureSlots.size())
+    {
+        return;
+    }
+    FrameCaptureSlot& slot = mCaptureSlots[slotIndex];
+    if (!slot.hasResult || slot.readbackBuffer == nullptr)
+    {
+        return;
+    }
+
+    const uint64_t mapSize = static_cast<uint64_t>(slot.rowPitch) * static_cast<uint64_t>(slot.height);
+    const auto* mapped = static_cast<const uint8_t*>(mRenderData.NRI.MapBuffer(*slot.readbackBuffer, 0, mapSize));
+    if (mapped != nullptr)
+    {
+        std::vector<uint8_t> rgba(static_cast<size_t>(slot.width) * static_cast<size_t>(slot.height) * 4u, 255u);
+        for (uint32_t y = 0; y < slot.height; ++y)
+        {
+            const uint8_t* srcRow = mapped + static_cast<size_t>(y) * slot.rowPitch;
+            uint8_t* dstRow = rgba.data() + static_cast<size_t>(y) * slot.width * 4u;
+
+            if (slot.format == nri::Format::R10_G10_B10_A2_UNORM)
+            {
+                const auto* px = reinterpret_cast<const uint32_t*>(srcRow);
+                for (uint32_t x = 0; x < slot.width; ++x)
+                {
+                    const uint32_t v = px[x];
+                    const uint32_t r10 = (v >> 0) & 0x3FFu;
+                    const uint32_t g10 = (v >> 10) & 0x3FFu;
+                    const uint32_t b10 = (v >> 20) & 0x3FFu;
+                    dstRow[x * 4u + 0] = static_cast<uint8_t>((r10 * 255u + 511u) / 1023u);
+                    dstRow[x * 4u + 1] = static_cast<uint8_t>((g10 * 255u + 511u) / 1023u);
+                    dstRow[x * 4u + 2] = static_cast<uint8_t>((b10 * 255u + 511u) / 1023u);
+                    dstRow[x * 4u + 3] = 255u;
+                }
+            }
+            else if (slot.format == nri::Format::BGRA8_UNORM || slot.format == nri::Format::BGRA8_SRGB)
+            {
+                for (uint32_t x = 0; x < slot.width; ++x)
+                {
+                    dstRow[x * 4u + 0] = srcRow[x * 4u + 2];
+                    dstRow[x * 4u + 1] = srcRow[x * 4u + 1];
+                    dstRow[x * 4u + 2] = srcRow[x * 4u + 0];
+                    dstRow[x * 4u + 3] = 255u;
+                }
+            }
+            else
+            {
+                // RGBA8_UNORM / RGBA8_SRGB fallback
+                for (uint32_t x = 0; x < slot.width; ++x)
+                {
+                    dstRow[x * 4u + 0] = srcRow[x * 4u + 0];
+                    dstRow[x * 4u + 1] = srcRow[x * 4u + 1];
+                    dstRow[x * 4u + 2] = srcRow[x * 4u + 2];
+                    dstRow[x * 4u + 3] = 255u;
+                }
+            }
+        }
+        mRenderData.NRI.UnmapBuffer(*slot.readbackBuffer);
+
+        try
+        {
+            const std::filesystem::path outP(slot.outputPath);
+            if (outP.has_parent_path())
+            {
+                std::filesystem::create_directories(outP.parent_path());
+            }
+        }
+        catch (...)
+        {
+        }
+
+        if (stbi_write_png(slot.outputPath.c_str(),
+                           static_cast<int>(slot.width),
+                           static_cast<int>(slot.height),
+                           4,
+                           rgba.data(),
+                           static_cast<int>(slot.width * 4u)) == 0)
+        {
+            fmt::print(stderr, fg(fmt::color::red), "Failed to write frame capture PNG '{}'\n", slot.outputPath);
+        }
+    }
+
+    slot.hasResult = false;
+    slot.outputPath.clear();
 }

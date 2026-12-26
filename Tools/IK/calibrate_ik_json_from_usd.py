@@ -210,27 +210,35 @@ def calibrate_ik_json_from_usd(clips: list[dict]) -> dict:
 
     rest_q = {leaf_names[i]: mat_rot_quat(rest_xforms[i]) for i in range(len(joints))}
 
+    # Canonical engine basis: Y-up, right-handed, character forward = -Z (commit 33d8377 / CLAUDE.md).
+    CANONICAL_FORWARD = Gf.Vec3d(0.0, 0.0, -1.0)
+    CANONICAL_UP = Gf.Vec3d(0.0, 1.0, 0.0)
+
     # Metrics from canonical Y-up skeleton bind transforms
     foot_l_pos = bind_xforms[leaf_to_idx["foot_l"]].ExtractTranslation()
+    ball_l_pos = bind_xforms[leaf_to_idx["ball_l"]].ExtractTranslation()
     pelvis_pos = bind_xforms[leaf_to_idx["pelvis"]].ExtractTranslation()
+    assert ball_l_pos[2] < foot_l_pos[2], (
+        f"Expected canonical -Z facing skeleton (ball_l.z < foot_l.z), got ball_l.z={ball_l_pos[2]:.4f}, foot_l.z={foot_l_pos[2]:.4f}"
+    )
     # Skeleton is canonical Y-up metres (verified via publish_fbx_to_usd canonicalization)
     foot_height_offset = round(float(foot_l_pos[1]), 4)
     pelvis_rest_height = round(float(pelvis_pos[1]), 4)
 
-    # Head aim (+Z world) and up (+Y world) expressed in Head bind local frame
+    # Head aim (-Z canonical forward) and up (+Y) expressed in Head bind local frame
     head_bind_q = mat_rot_quat(bind_xforms[leaf_to_idx["Head"]])
     inv_head = head_bind_q.GetInverse()
-    head_aim = inv_head.Transform(Gf.Vec3d(0.0, 0.0, 1.0)).GetNormalized()
-    head_up = inv_head.Transform(Gf.Vec3d(0.0, 1.0, 0.0)).GetNormalized()
+    head_aim = inv_head.Transform(CANONICAL_FORWARD).GetNormalized()
+    head_up = inv_head.Transform(CANONICAL_UP).GetNormalized()
 
     foot_bind_q = mat_rot_quat(bind_xforms[leaf_to_idx["foot_l"]])
     inv_foot = foot_bind_q.GetInverse()
-    foot_up = inv_foot.Transform(Gf.Vec3d(0.0, 1.0, 0.0)).GetNormalized()
-    foot_fwd = inv_foot.Transform(Gf.Vec3d(0.0, 0.0, 1.0)).GetNormalized()
+    foot_up = inv_foot.Transform(CANONICAL_UP).GetNormalized()
+    foot_fwd = inv_foot.Transform(CANONICAL_FORWARD).GetNormalized()
 
-    hinge_bones = ["calf_l", "calf_r", "lowerarm_l", "lowerarm_r", "ball_l", "ball_r"]
+    hinge_bones = ["lowerarm_l", "lowerarm_r", "ball_l", "ball_r"]
     st_bones = [
-        "thigh_l", "thigh_r", "foot_l", "foot_r",
+        "thigh_l", "thigh_r", "calf_l", "calf_r", "foot_l", "foot_r",
         "clavicle_l", "clavicle_r", "upperarm_l", "upperarm_r",
         "hand_l", "hand_r", "spine_01", "spine_02", "spine_03",
         "neck_01", "Head",
@@ -301,29 +309,50 @@ def calibrate_ik_json_from_usd(clips: list[dict]) -> dict:
 
     # Build calibrated limits
     anatomical_hinge_caps = {
-        "calf_l": (0.0, 145.0),
-        "calf_r": (0.0, 145.0),
         "lowerarm_l": (0.0, 145.0),
         "lowerarm_r": (0.0, 145.0),
         "ball_l": (-35.0, 65.0),
         "ball_r": (-35.0, 65.0),
     }
+    # (swingPosXDeg, swingNegXDeg, swingPosZDeg, swingNegZDeg, twistMinDeg, twistMaxDeg)
+    # Verified against UAL_Mannequin local bind axes (-Z forward):
+    #   thigh_l/r: +X = hip extension (backward kick <= 45), -X = hip flexion (forward lift <= 125);
+    #              +Z = move right (+X world: adduction on L <= 35, abduction on R <= 60).
+    #   calf_l/r:  +X = knee flexion <= 145, -X = hyperextension guard <= 2, ±Z <= 12,
+    #              Y-twist [-45, +45] preserves authored tibial turnout (e.g. Idle_Loop calf_r ~42 deg).
+    #   upperarm_l/r: +X = forward flexion, -X = backward; arm drop from T-pose reaches ~85 deg -> cap 90.
+    #   hand_l/r: UAL stores forearm pronation/supination (~85 deg) on hand local Y-axis (drives lowerarm_twist_01).
     anatomical_st_caps = {
-        "thigh_l":    (120, 45, 55, 35, -45, 45),
-        "thigh_r":    (120, 45, 35, 55, -45, 45),
+        "thigh_l":    (45, 125, 35, 60, -45, 45),
+        "thigh_r":    (45, 125, 60, 35, -45, 45),
+        "calf_l":     (145, 2, 12, 12, -45, 45),
+        "calf_r":     (145, 2, 12, 12, -45, 45),
         "foot_l":     (50, 45, 30, 30, -25, 25),
         "foot_r":     (50, 45, 30, 30, -25, 25),
         "clavicle_l": (25, 25, 25, 25, -20, 20),
         "clavicle_r": (25, 25, 25, 25, -20, 20),
-        "upperarm_l": (135, 70, 135, 60, -85, 85),
-        "upperarm_r": (135, 70, 60, 135, -85, 85),
-        "hand_l":     (75, 75, 45, 35, -25, 25),
-        "hand_r":     (75, 75, 35, 45, -25, 25),
+        "upperarm_l": (135, 70, 135, 90, -85, 85),
+        "upperarm_r": (135, 70, 90, 135, -85, 85),
+        # hand_l/r carry full forearm pronation/supination (+-115 deg, split 50% onto lowerarm_twist_01),
+        # which rotates the wrist flexion/extension axis (+Z in bind pose) across both X and Z in proximal lowerarm frame.
+        "hand_l":     (75, 75, 80, 80, -115, 115),
+        "hand_r":     (75, 75, 80, 80, -115, 115),
         "spine_01":   (35, 25, 25, 25, -30, 30),
         "spine_02":   (35, 25, 25, 25, -30, 30),
         "spine_03":   (35, 25, 25, 25, -35, 35),
         "neck_01":    (40, 35, 35, 35, -45, 45),
         "Head":       (45, 40, 35, 35, -60, 60),
+    }
+    # Physiological minimum twist allowance when authored clips bake zero axial twist on swing-only upper limbs.
+    twist_floor_deg = {
+        "upperarm_l": 85.0,
+        "upperarm_r": 85.0,
+        "thigh_l":    40.0,
+        "thigh_r":    40.0,
+        "calf_l":     45.0,
+        "calf_r":     45.0,
+        "hand_l":     115.0,
+        "hand_r":     115.0,
     }
 
     joint_limits = []
@@ -364,8 +393,9 @@ def calibrate_ik_json_from_usd(clips: list[dict]) -> dict:
         sxn = min(sxn_c, max(15.0, _percentile([-x for x in sxs if x <= 0] or [15.0], 0.98) + 12.0))
         szp = min(szp_c, max(15.0, _percentile([z for z in szs if z >= 0] or [15.0], 0.98) + 12.0))
         szn = min(szn_c, max(15.0, _percentile([-z for z in szs if z <= 0] or [15.0], 0.98) + 12.0))
-        tmin = max(tmin_c, min(-15.0, _percentile(tws, 0.02) - 10.0)) if tws else tmin_c
-        tmax = min(tmax_c, max(15.0, _percentile(tws, 0.98) + 10.0)) if tws else tmax_c
+        tw_floor = twist_floor_deg.get(b, 15.0)
+        tmin = max(tmin_c, min(-tw_floor, _percentile(tws, 0.02) - 10.0)) if tws else tmin_c
+        tmax = min(tmax_c, max(tw_floor, _percentile(tws, 0.98) + 10.0)) if tws else tmax_c
         joint_limits.append({
             "bone": b,
             "type": "SwingTwist",
@@ -401,14 +431,24 @@ def calibrate_ik_json_from_usd(clips: list[dict]) -> dict:
         "thigh_r": "thigh_r", "calf_r": "calf_r", "foot_r": "foot_r", "ball_r": "ball_r",
     }
 
+    # Canonical -Z forward: knees bend forward (-Z), elbows bend backward (+Z).
     chains = [
-        {"name": "LeftLeg",  "solver": "TwoBone", "targetName": "FootL",  "bones": ["thigh_l", "calf_l", "foot_l"], "defaultPoleLocal": [0.0, 0.0, 1.0],  "weight": 1.0, "softExtensionStart": 0.96, "allowStretch": False, "maxStretchRatio": 1.02, "maxIterations": 12, "tolerance": 0.002, "dampingLambda": 0.1, "enabled": True},
-        {"name": "RightLeg", "solver": "TwoBone", "targetName": "FootR",  "bones": ["thigh_r", "calf_r", "foot_r"], "defaultPoleLocal": [0.0, 0.0, 1.0],  "weight": 1.0, "softExtensionStart": 0.96, "allowStretch": False, "maxStretchRatio": 1.02, "maxIterations": 12, "tolerance": 0.002, "dampingLambda": 0.1, "enabled": True},
-        {"name": "LeftArm",  "solver": "TwoBone", "targetName": "HandL",  "bones": ["upperarm_l", "lowerarm_l", "hand_l"], "defaultPoleLocal": [0.0, 0.0, -1.0], "weight": 1.0, "softExtensionStart": 0.96, "allowStretch": False, "maxStretchRatio": 1.02, "maxIterations": 12, "tolerance": 0.002, "dampingLambda": 0.1, "enabled": True},
-        {"name": "RightArm", "solver": "TwoBone", "targetName": "HandR",  "bones": ["upperarm_r", "lowerarm_r", "hand_r"], "defaultPoleLocal": [0.0, 0.0, -1.0], "weight": 1.0, "softExtensionStart": 0.96, "allowStretch": False, "maxStretchRatio": 1.02, "maxIterations": 12, "tolerance": 0.002, "dampingLambda": 0.1, "enabled": True},
+        {"name": "LeftLeg",  "solver": "TwoBone", "targetName": "FootL",  "bones": ["thigh_l", "calf_l", "foot_l"], "defaultPoleLocal": [0.0, 0.0, -1.0], "weight": 1.0, "softExtensionStart": 0.96, "allowStretch": False, "maxStretchRatio": 1.02, "maxIterations": 12, "tolerance": 0.002, "dampingLambda": 0.1, "enabled": True},
+        {"name": "RightLeg", "solver": "TwoBone", "targetName": "FootR",  "bones": ["thigh_r", "calf_r", "foot_r"], "defaultPoleLocal": [0.0, 0.0, -1.0], "weight": 1.0, "softExtensionStart": 0.96, "allowStretch": False, "maxStretchRatio": 1.02, "maxIterations": 12, "tolerance": 0.002, "dampingLambda": 0.1, "enabled": True},
+        {"name": "LeftArm",  "solver": "TwoBone", "targetName": "HandL",  "bones": ["upperarm_l", "lowerarm_l", "hand_l"], "defaultPoleLocal": [0.0, 0.0, 1.0],  "weight": 1.0, "softExtensionStart": 0.96, "allowStretch": False, "maxStretchRatio": 1.02, "maxIterations": 12, "tolerance": 0.002, "dampingLambda": 0.1, "enabled": True},
+        {"name": "RightArm", "solver": "TwoBone", "targetName": "HandR",  "bones": ["upperarm_r", "lowerarm_r", "hand_r"], "defaultPoleLocal": [0.0, 0.0, 1.0],  "weight": 1.0, "softExtensionStart": 0.96, "allowStretch": False, "maxStretchRatio": 1.02, "maxIterations": 12, "tolerance": 0.002, "dampingLambda": 0.1, "enabled": True},
         {"name": "LookAt",   "solver": "Aim",     "targetName": "LookAt", "bones": ["spine_02", "spine_03", "neck_01", "Head"], "boneWeights": [0.15, 0.20, 0.30, 0.55], "aimAxis": [round(head_aim[0], 4), round(head_aim[1], 4), round(head_aim[2], 4)], "upAxis": [round(head_up[0], 4), round(head_up[1], 4), round(head_up[2], 4)], "clampAngleDeg": 65.0, "deadZoneDeg": 4.0, "fadeOutAngleDeg": 115.0, "weight": 1.0, "enabled": True},
-        {"name": "Spine",    "solver": "FABRIK",  "targetName": "Spine",  "bones": ["spine_01", "spine_02", "spine_03", "neck_01"], "defaultPoleLocal": [0.0, 0.0, 1.0], "weight": 1.0, "maxIterations": 12, "tolerance": 0.003, "dampingLambda": 0.15, "enabled": True},
+        {"name": "Spine",    "solver": "FABRIK",  "targetName": "Spine",  "bones": ["spine_01", "spine_02", "spine_03", "neck_01"], "defaultPoleLocal": [0.0, 0.0, -1.0], "weight": 1.0, "maxIterations": 12, "tolerance": 0.003, "dampingLambda": 0.15, "enabled": True},
     ]
+
+    # Post-calibration sanity assertions (guard against +Z/-Z axis regressions)
+    assert Gf.Dot(head_bind_q.Transform(head_aim), CANONICAL_FORWARD) > 0.95, "head_aim must point along canonical -Z"
+    assert Gf.Dot(head_bind_q.Transform(head_up), CANONICAL_UP) > 0.95, "head_up must point along +Y"
+    assert Gf.Dot(foot_bind_q.Transform(foot_up), CANONICAL_UP) > 0.95, "foot_up must point along +Y"
+    assert Gf.Dot(foot_bind_q.Transform(foot_fwd), CANONICAL_FORWARD) > 0.95, "foot_fwd must point along canonical -Z"
+    lim_by_bone = {l["bone"]: l for l in joint_limits}
+    assert lim_by_bone["thigh_l"]["swingNegXDeg"] >= 90.0, "thigh_l forward flexion (-X) must allow >= 90 deg"
+    assert lim_by_bone["thigh_r"]["swingNegXDeg"] >= 90.0, "thigh_r forward flexion (-X) must allow >= 90 deg"
 
     ik_doc = {
         "version": 1,

@@ -19,6 +19,11 @@ namespace RAnimation
         bool crouch = false;
         bool aim = false;      // raises the upper body layer when armed
         float aimPitch = 0.0f; // -1..1, drives the aim offset blend space
+        // Optional smooth target-yaw steering (used by ThirdPerson CameraRelative mode so
+        // auto-orientation respects canMove without triggering stationary Turn90 states).
+        bool hasTargetYaw = false;
+        float targetYawDeg = 0.0f;
+        float targetYawRateDeg = 540.0f;
 
         float MoveMagnitude() const
         {

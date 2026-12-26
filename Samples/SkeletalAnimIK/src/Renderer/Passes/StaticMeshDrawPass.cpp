@@ -26,7 +26,8 @@ namespace RAnimation
             int modelStride = 0;
             int worldPosOffset = 0;
             int pickIDBase = 0;
-            int crowdInstanceBase = 0; // used by the crowd skinning VS only; keeps the shared layout 16 B
+            int crowdInstanceBase = 0; // used by the crowd skinning VS only; keeps the shared layout aligned
+            uint32_t selectedPickID = 0; // read by wireframe.fs.hlsl to highlight the selected character
         };
     } // namespace
 
@@ -76,7 +77,7 @@ namespace RAnimation
 
         nri::RootConstantDesc rootConstantDesc = {};
         rootConstantDesc.registerIndex = 0;
-        rootConstantDesc.shaderStages = nri::StageBits::VERTEX_SHADER;
+        rootConstantDesc.shaderStages = nri::StageBits::VERTEX_SHADER | nri::StageBits::FRAGMENT_SHADER;
         rootConstantDesc.size = sizeof(PushConstants);
 
         nri::PipelineLayoutDesc layoutDesc = {};
@@ -189,6 +190,27 @@ namespace RAnimation
         graphicsPipelineDesc.shaderNum = helper::GetCountOf(shaderStages);
 
         NRI_ABORT_ON_FAILURE(context.NRI.CreateGraphicsPipeline(context.device, graphicsPipelineDesc, mPipeline));
+
+        // Companion wireframe pipelines (pure wireframe + reversed-Z depth-biased overlay)
+        utils::ShaderCodeStorage wireShaderStorage;
+        nri::ShaderDesc wireStages[] = {
+                utils::LoadShader(deviceDesc.graphicsAPI, SHADER_SRC_DIR "/SkeletalAnimIK/assimp.vs", wireShaderStorage),
+                utils::LoadShader(deviceDesc.graphicsAPI, SHADER_SRC_DIR "/SkeletalAnimIK/wireframe_static.fs", wireShaderStorage),
+        };
+        graphicsPipelineDesc.shaders = wireStages;
+        graphicsPipelineDesc.shaderNum = helper::GetCountOf(wireStages);
+        rasterizationDesc.fillMode = nri::FillMode::WIREFRAME;
+        rasterizationDesc.cullMode = nri::CullMode::NONE;
+        graphicsPipelineDesc.rasterization = rasterizationDesc;
+        NRI_ABORT_ON_FAILURE(context.NRI.CreateGraphicsPipeline(context.device, graphicsPipelineDesc, mWireframePipeline));
+
+        rasterizationDesc.cullMode = nri::CullMode::BACK;
+        rasterizationDesc.depthBias = {2.0f, 0.0f, 1.5f}; // reversed-Z: positive bias pulls wireframe slightly forward
+        depthAttachmentDesc.write = false;
+        outputMergerDesc.depth = depthAttachmentDesc;
+        graphicsPipelineDesc.rasterization = rasterizationDesc;
+        graphicsPipelineDesc.outputMerger = outputMergerDesc;
+        NRI_ABORT_ON_FAILURE(context.NRI.CreateGraphicsPipeline(context.device, graphicsPipelineDesc, mWireframeOverlayPipeline));
         return true;
     }
 
@@ -335,21 +357,36 @@ namespace RAnimation
             }
 
             const uint32_t instanceCount = static_cast<uint32_t>(modelType.second.size());
+            const auto wireMode = context.sceneFrame->modelInstData->miWireframeMode;
 
             PushConstants pushConstants = {};
             pushConstants.modelStride = 0;
             pushConstants.worldPosOffset = static_cast<int>(worldPosOffset);
             pushConstants.pickIDBase = 0; // static geometry emits pickID = 0 in assimp.vs.hlsl
+            pushConstants.selectedPickID = context.sceneFrame->selectedPickID;
 
             context.NRI.CmdSetPipelineLayout(context.commandBuffer,
                                              nri::BindPoint::GRAPHICS,
                                              *context.renderData.rdMaterialPipelineLayout);
-            context.NRI.CmdSetPipeline(context.commandBuffer, *mPipeline);
             context.NRI.CmdSetRootConstants(context.commandBuffer,
                                             {0, &pushConstants, sizeof(pushConstants), 0, nri::BindPoint::GRAPHICS});
             context.NRI.CmdSetDescriptorSet(context.commandBuffer,
                                             {1, mDescriptorSets[context.frameIndex], nri::BindPoint::GRAPHICS});
-            model->DrawInstanced(context.renderData, instanceCount);
+            if (wireMode == ModelAndInstanceData::WireframeMode::Wireframe)
+            {
+                context.NRI.CmdSetPipeline(context.commandBuffer, *mWireframePipeline);
+                model->DrawInstanced(context.renderData, instanceCount);
+            }
+            else
+            {
+                context.NRI.CmdSetPipeline(context.commandBuffer, *mPipeline);
+                model->DrawInstanced(context.renderData, instanceCount);
+                if (wireMode == ModelAndInstanceData::WireframeMode::SolidPlusWireframe)
+                {
+                    context.NRI.CmdSetPipeline(context.commandBuffer, *mWireframeOverlayPipeline);
+                    model->DrawInstanced(context.renderData, instanceCount);
+                }
+            }
 
             worldPosOffset += instanceCount;
         }
@@ -361,6 +398,16 @@ namespace RAnimation
         {
             renderData.NRI.DestroyPipeline(mPipeline);
             mPipeline = nullptr;
+        }
+        if (mWireframePipeline != nullptr)
+        {
+            renderData.NRI.DestroyPipeline(mWireframePipeline);
+            mWireframePipeline = nullptr;
+        }
+        if (mWireframeOverlayPipeline != nullptr)
+        {
+            renderData.NRI.DestroyPipeline(mWireframeOverlayPipeline);
+            mWireframeOverlayPipeline = nullptr;
         }
         if (renderData.rdMaterialPipelineLayout != nullptr)
         {

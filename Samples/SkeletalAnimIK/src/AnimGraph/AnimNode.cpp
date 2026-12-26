@@ -3,6 +3,7 @@
 #include <AnimGraph/BoneMask.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include <AnimGraph/AnimGraphInstance.h>
@@ -289,6 +290,7 @@ namespace RAnimation
         {
             p.Stop(blendOutSec);
         }
+        std::erase_if(Playing, [](const MontagePlayback& p) { return p.Finished(); });
     }
 
     bool AnimSlot::IsBlendingOut() const
@@ -484,6 +486,7 @@ namespace RAnimation
         mTracker.Clear();
         mStarted = false;
         mSettled = true;
+        mApplyIdleMirror = (C.Instance != nullptr && C.Instance->FindNode("LocoSelect") == this);
     }
 
     void CrossfadeSelect::CacheBones_AnyThread(const CacheBonesContext& C)
@@ -636,23 +639,41 @@ namespace RAnimation
             {
                 FillBindPose(C);
             }
-            return;
         }
-        if (live.size() == 1)
+        else if (live.size() == 1)
         {
             Inputs[static_cast<size_t>(live.front()->index)].Evaluate(C);
-            return;
         }
-        // Weighted sum with the same conventions as the kernel: hemisphere alignment towards the first
-        // term, then per-node renormalisation by the total weight.
-        PoseAccumulator acc(C.OutPose);
-        for (const auto* l : live)
+        else
         {
-            PoseContext child = C.Child();
-            Inputs[static_cast<size_t>(l->index)].Evaluate(child);
-            acc.Add(child.OutPose, l->weight);
+            // Weighted sum with the same conventions as the kernel: hemisphere alignment towards the first
+            // term, then per-node renormalisation by the total weight.
+            PoseAccumulator acc(C.OutPose);
+            for (const auto* l : live)
+            {
+                PoseContext child = C.Child();
+                Inputs[static_cast<size_t>(l->index)].Evaluate(child);
+                acc.Add(child.OutPose, l->weight);
+            }
+            acc.Finish();
         }
-        acc.Finish();
+
+        // Apply runtime Idle stance mirroring strictly on the base locomotion pose (LocoSelect) BEFORE
+        // UpperBodyLayer / RightArmLayer / RightHandFingersLayer / FullBody slots blend on top, so right-handed
+        // pickups, armed aiming, and full-body montages are never mirrored onto the left arm.
+        if (mApplyIdleMirror && C.Instance != nullptr)
+        {
+            const Model* model = C.Instance->GetModel();
+            IKTargetContext& ctx = C.Instance->IKTargets();
+            if (model != nullptr && !ctx.idleMirrorAppliedThisFrame)
+            {
+                if (ctx.settings != nullptr && ctx.settings->enableIdleStanceMirror && ctx.idleMirrorAlpha > 1e-3f)
+                {
+                    ApplyPoseMirrorX(*model, C.OutPose, ctx.idleMirrorAlpha);
+                }
+                ctx.idleMirrorAppliedThisFrame = true;
+            }
+        }
     }
 
     // ---- LayeredBlend ------------------------------------------------------------------------------
@@ -899,28 +920,94 @@ namespace RAnimation
             return;
         }
         IKTargetContext& ctx = C.Instance->IKTargets();
+        const IKRigAsset& rig = model->GetIKRig();
+        const IKRuntimeSettings* settings = ctx.settings;
+        const bool isLimbChain =
+                (ChainName == "LeftLeg" || ChainName == "RightLeg" || ChainName == "LeftArm" || ChainName == "RightArm");
+
+        // Fallback idle stance mirroring for standalone graphs without a LocoSelect node:
+        // never mirror if any upper-body / arm / finger / full-body slot montage is active.
+        if (isLimbChain && !ctx.idleMirrorAppliedThisFrame)
+        {
+            bool anySlotActive = false;
+            for (const char* s : {"UpperBody", "RightArm", "RightHandFingers", "FullBody"})
+            {
+                if (const AnimSlot* sl = C.Instance->FindSlot(s); sl != nullptr && !sl->IsIdle())
+                {
+                    anySlotActive = true;
+                    break;
+                }
+            }
+            if (!anySlotActive && settings != nullptr && settings->enableIdleStanceMirror && ctx.idleMirrorAlpha > 1e-3f)
+            {
+                ApplyPoseMirrorX(*model, C.OutPose, ctx.idleMirrorAlpha);
+            }
+            ctx.idleMirrorAppliedThisFrame = true;
+        }
+
+        // Capture clean Pre-IK foot/ball positions once per frame BEFORE pelvis shift, FullBodyIK, or leg IK
+        // executes (and even when Foot IK is temporarily disabled so re-enabling never reads stale coordinates).
+        if (isLimbChain && !ctx.preIKFootCapturedThisFrame && C.OutPose.bones != nullptr)
+        {
+            std::vector<glm::mat4> preGlobals;
+            ComputeModelSpaceGlobals(model->GetNodeParentIndices(), model->GetBindPose(), C.OutPose, preGlobals);
+            auto readNodePos = [&](const char* sem, glm::vec3& outPos)
+            {
+                const int32_t idx = rig.FindSemanticNode(sem);
+                if (idx >= 0 && static_cast<size_t>(idx) < preGlobals.size())
+                {
+                    outPos = glm::vec3(preGlobals[static_cast<size_t>(idx)][3]);
+                }
+            };
+            readNodePos("foot_l", ctx.preIKFootLModel);
+            readNodePos("ball_l", ctx.preIKBallLModel);
+            readNodePos("foot_r", ctx.preIKFootRModel);
+            readNodePos("ball_r", ctx.preIKBallRModel);
+            readNodePos("hand_l", ctx.preIKHandLModel);
+            readNodePos("hand_r", ctx.preIKHandRModel);
+            readNodePos("upperarm_l", ctx.preIKUpperArmLModel);
+            readNodePos("upperarm_r", ctx.preIKUpperArmRModel);
+            readNodePos("thigh_l", ctx.preIKThighLModel);
+            readNodePos("thigh_r", ctx.preIKThighRModel);
+            ctx.preIKFootCapturedThisFrame = true;
+            ctx.hasPreIKFootSample = true;
+        }
+
         if (ctx.capturePreIKPose && ctx.preIKPoseSnapshot.empty() && C.OutPose.bones != nullptr)
         {
             ctx.preIKPoseSnapshot.assign(C.OutPose.bones, C.OutPose.bones + C.OutPose.count);
         }
-        const IKRuntimeSettings* settings = ctx.settings;
         if (settings != nullptr && !settings->enabled)
         {
             return;
         }
 
-        const IKRigAsset& rig = model->GetIKRig();
-        const IKChainDesc* chain = rig.FindChain(ChainName);
-        if (chain == nullptr || !chain->enabled)
+        auto applyDistalToeRoll = [&](const char* ballSemantic, float toeRollRad, float rollWeight)
         {
-            return;
-        }
+            if (settings == nullptr || !settings->enableToeRoll || std::fabs(toeRollRad) <= 1e-4f || rollWeight <= 1e-4f)
+            {
+                return;
+            }
+            const int32_t ballNode = rig.FindSemanticNode(ballSemantic);
+            if (ballNode >= 0 && static_cast<uint32_t>(ballNode) < C.OutPose.count)
+            {
+                const IKJointLimit* ballLim = rig.FindLimitForNode(ballNode);
+                const glm::vec3 hingeAx = (ballLim != nullptr && glm::length(ballLim->hingeAxis) > 1e-4f)
+                                                  ? glm::normalize(ballLim->hingeAxis)
+                                                  : glm::vec3(1.0f, 0.0f, 0.0f);
+                const float wClamped = std::clamp(rollWeight, 0.0f, 1.0f);
+                glm::quat qBallNew = glm::normalize(C.OutPose.bones[ballNode].R * glm::angleAxis(toeRollRad * wClamped, hingeAx));
+                if (ballLim != nullptr)
+                {
+                    qBallNew = ClampJointRotation(model->GetBindPose()[static_cast<size_t>(ballNode)].R, qBallNew, *ballLim, nullptr);
+                }
+                C.OutPose.bones[ballNode].R = qBallNew;
+            }
+        };
 
         // Iter 3 (Decision 1A): when Full-Body Multi-Effector IK is active on A-tier, run the unified
         // PBIK / JacobianDLS solve on the first limb chain visited (BEFORE LookAtNode and TwistSolverNode)
         // so pelvis, spine & all active limbs solve together without overwriting LookAt gaze rotations.
-        const bool isLimbChain =
-                (ChainName == "LeftLeg" || ChainName == "RightLeg" || ChainName == "LeftArm" || ChainName == "RightArm");
         if (ctx.enableFullBodySolver && isLimbChain)
         {
             if (!ctx.fullBodySolvedThisFrame)
@@ -932,11 +1019,41 @@ namespace RAnimation
                     ctx.pelvisOffsetApplied = true;
                     ctx.appliedPelvisDy = ctx.pelvisOffsetY;
                 }
+                // Stage 4 (Decision 4C-1): also apply distal ball_l/r toe roll after FullBodyIK leg solve.
+                if (settings != nullptr && settings->enableFootIK)
+                {
+                    const float footW = std::clamp(settings->footWeight, 0.0f, 1.0f);
+                    for (const auto& [legName, ballSem] : std::array<std::pair<const char*, const char*>, 2>{
+                                 {{"LeftLeg", "ball_l"}, {"RightLeg", "ball_r"}}})
+                    {
+                        if (const IKChainDesc* legCh = rig.FindChain(legName); legCh != nullptr && legCh->enabled)
+                        {
+                            if (const IKTarget* legT = ctx.FindTarget(legCh->targetName); legT != nullptr && legT->active)
+                            {
+                                applyDistalToeRoll(ballSem, legT->toeRollRad, legT->weight * legCh->weight * footW);
+                            }
+                        }
+                    }
+                }
+                if (ctx.openPalmAlphaL > 1e-3f)
+                {
+                    ApplyOpenPalmFingers(*model, rig, false, ctx.openPalmAlphaL, C.OutPose);
+                }
+                if (ctx.openPalmAlphaR > 1e-3f)
+                {
+                    ApplyOpenPalmFingers(*model, rig, true, ctx.openPalmAlphaR, C.OutPose);
+                }
                 if (fbTel.active)
                 {
                     ctx.telemetry.push_back(std::move(fbTel));
                 }
             }
+            return;
+        }
+
+        const IKChainDesc* chain = rig.FindChain(ChainName);
+        if (chain == nullptr || !chain->enabled)
+        {
             return;
         }
 
@@ -1018,11 +1135,18 @@ namespace RAnimation
                 const glm::vec3 pEndAnim = pEndShifted - glm::vec3(0.0f, appliedPelvisDy, 0.0f);
                 const float invScale = ctx.instanceScale > 1e-4f ? (1.0f / ctx.instanceScale) : 1.0f;
                 const float deltaModelY = effTarget.terrainDeltaY * invScale;
-                const glm::vec3 targetModel = pEndAnim + glm::vec3(0.0f, deltaModelY, 0.0f);
+                const glm::vec3 deltaModelXZ = glm::vec3(ctx.instanceWorldInv * glm::vec4(effTarget.terrainOffsetXZ, 0.0f));
+                const glm::vec3 targetModel = pEndAnim + glm::vec3(deltaModelXZ.x, deltaModelY, deltaModelXZ.z);
                 effTarget.position = glm::vec3(ctx.instanceWorld * glm::vec4(targetModel, 1.0f));
-                // Avoid tilting foot to ground normal when foot is lifted high in mid-stride.
+                // Smoothly fade ground-normal alignment as the foot lifts in mid-stride (Decision 2A:
+                // eliminates the 40-58 deg/frame ankle pop caused by a hard liftThresh cliff).
+                const float liftThresh = std::max(0.01f, settings != nullptr ? settings->footLiftThreshold : 0.14f);
                 const float footLift = std::max(0.0f, pEndAnim.y - rig.Metrics().footHeightOffset);
-                if (footLift > 0.14f)
+                const float liftLo = 0.25f * liftThresh;
+                const float tLift = std::clamp((footLift - liftLo) / std::max(1e-4f, liftThresh - liftLo), 0.0f, 1.0f);
+                const float normalFade = 1.0f - tLift * tLift * (3.0f - 2.0f * tLift);
+                effTarget.groundNormalWeight *= normalFade;
+                if (effTarget.groundNormalWeight <= 1e-4f)
                 {
                     effTarget.hasGroundNormal = false;
                 }
@@ -1040,7 +1164,13 @@ namespace RAnimation
         }
 
         const bool alignGround = isFootChain && effTarget.hasGroundNormal;
-        const float maxTiltRad = settings != nullptr ? glm::radians(std::max(settings->maxFootPitchDeg, settings->maxFootRollDeg)) : 0.61f;
+        const float maxPitchRad = settings != nullptr ? glm::radians(settings->maxFootPitchDeg) : 0.61f;
+        const float maxRollRad = settings != nullptr ? glm::radians(settings->maxFootRollDeg) : 0.349f;
+
+        if (effTarget.space != IKTargetSpace::World)
+        {
+            effTarget = ResolveIKTargetToWorld(*model, rig, C.OutPose, ctx, effTarget);
+        }
 
         if ((ChainName == "LeftArm" || ChainName == "RightArm") && ctx.clavicleFollowWeight > 1e-4f)
         {
@@ -1054,7 +1184,27 @@ namespace RAnimation
                                 C.OutPose);
         }
 
-        IKSolverTelemetry tel = SolveChainIK(*model, rig, effChain, effTarget, ctx.instanceWorldInv, C.OutPose, alignGround, maxTiltRad);
+        IKSolverTelemetry tel = SolveChainIK(
+                *model, rig, effChain, effTarget, ctx.instanceWorldInv, C.OutPose, alignGround, maxPitchRad, maxRollRad);
+
+        // Station 05 Wall Brace / Shimmy: smoothly open flat palm fingers after LeftArm/RightArm solve.
+        if (ChainName == "LeftArm" && ctx.openPalmAlphaL > 1e-3f)
+        {
+            ApplyOpenPalmFingers(*model, rig, false, ctx.openPalmAlphaL, C.OutPose);
+        }
+        else if (ChainName == "RightArm" && ctx.openPalmAlphaR > 1e-3f)
+        {
+            ApplyOpenPalmFingers(*model, rig, true, ctx.openPalmAlphaR, C.OutPose);
+        }
+
+        // Stage 4 (Decision 4C-1): Distal leaf ball_l/r toe roll after ankle solve (zero upstream feedback).
+        if (isFootChain)
+        {
+            applyDistalToeRoll(ChainName == "LeftLeg" ? "ball_l" : "ball_r",
+                               effTarget.toeRollRad,
+                               effTarget.weight * effChain.weight);
+        }
+
         ctx.telemetry.push_back(std::move(tel));
     }
 
@@ -1169,6 +1319,10 @@ namespace RAnimation
         }
         IKTarget effTarget = *target;
         effTarget.weight *= std::clamp(Alpha, 0.0f, 1.0f);
+        if (effTarget.space != IKTargetSpace::World)
+        {
+            effTarget = ResolveIKTargetToWorld(*model, rig, C.OutPose, ctx, effTarget);
+        }
         IKSolverTelemetry tel = SolveChainIK(*model, rig, effChain, effTarget, ctx.instanceWorldInv, C.OutPose);
         ctx.telemetry.push_back(std::move(tel));
     }

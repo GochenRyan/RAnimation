@@ -1,8 +1,11 @@
 #include <Editor/AnimGraph/EditorGraph.h>
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
+#include <limits>
 #include <map>
+#include <set>
 
 #include <fmt/format.h>
 
@@ -388,5 +391,364 @@ namespace RAnimation
         asset.EditorDesc = ToGraphDesc();
         asset.Layout = ToLayout();
         asset.Finalize();
+    }
+
+    namespace
+    {
+        glm::vec2 EstimateAnimNodeSize(const EditorNode& n)
+        {
+            const NodeTypeDesc* type = FindNodeType(n.Type);
+            float w = 235.0f;
+            float h = 52.0f; // title + padding + Name input
+            if (type != nullptr)
+            {
+                h += 22.0f * static_cast<float>(type->Inputs.size());
+                h += 22.0f * static_cast<float>(type->Outputs.size());
+                if (type->bHasClipIndex)
+                {
+                    h += 28.0f;
+                    const float nameW = 70.0f + 7.5f * static_cast<float>(std::min<size_t>(n.ClipName.size(), 34));
+                    w = std::max(w, nameW);
+                }
+                if (type->bHasParam) h += 26.0f;
+                if (type->bHasParam2) h += 26.0f;
+                if (type->bHasSlot) h += 26.0f;
+                if (type->bHasSelect) h += 78.0f;
+                if (type->bHasMask) h += 52.0f;
+                if (type->bHasLoop) h += 26.0f;
+                if (type->bHasAdditiveSpace) h += 26.0f;
+                if (type->bHasIKChain) h += 78.0f;
+                if (type->bHasCacheName) h += 26.0f;
+            }
+            return glm::vec2(w, h);
+        }
+
+        glm::vec2 NodeSizeOf(const EditorNode& n, const std::map<int, glm::vec2>* measured)
+        {
+            if (measured != nullptr)
+            {
+                if (auto it = measured->find(n.Id); it != measured->end() && it->second.x > 16.0f && it->second.y > 16.0f)
+                {
+                    return it->second;
+                }
+            }
+            return EstimateAnimNodeSize(n);
+        }
+    } // namespace
+
+    bool EditorGraph::HasOverlaps(const std::map<int, glm::vec2>* measuredSizes, float minGapX, float minGapY) const
+    {
+        for (size_t i = 0; i < Nodes.size(); ++i)
+        {
+            const EditorNode& a = Nodes[i];
+            const glm::vec2 sa = NodeSizeOf(a, measuredSizes);
+            for (size_t j = i + 1; j < Nodes.size(); ++j)
+            {
+                const EditorNode& b = Nodes[j];
+                const glm::vec2 sb = NodeSizeOf(b, measuredSizes);
+                const bool overlapX = (a.PosX < b.PosX + sb.x + minGapX) && (b.PosX < a.PosX + sa.x + minGapX);
+                const bool overlapY = (a.PosY < b.PosY + sb.y + minGapY) && (b.PosY < a.PosY + sa.y + minGapY);
+                if (overlapX && overlapY)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    void EditorGraph::AutoLayout(const std::map<int, glm::vec2>* measuredSizes, float padX, float padY)
+    {
+        if (Nodes.empty())
+        {
+            return;
+        }
+
+        std::map<int, size_t> idxById;
+        std::vector<glm::vec2> sizes(Nodes.size());
+        for (size_t i = 0; i < Nodes.size(); ++i)
+        {
+            idxById[Nodes[i].Id] = i;
+            sizes[i] = NodeSizeOf(Nodes[i], measuredSizes);
+        }
+
+        // Build consumer / producer adjacency (including virtual SaveCachedPose -> UseCachedPose edges).
+        std::vector<std::vector<std::pair<size_t, int>>> inputsOf(Nodes.size());   // (producerIdx, pinOrder)
+        std::vector<std::vector<std::pair<size_t, int>>> outputsOf(Nodes.size());  // (consumerIdx, pinOrder)
+
+        auto pinOrderOf = [](const EditorNode& consumer, const std::string& pinName) -> int
+        {
+            // Numeric suffix (e.g. Sample0..Sample16, In0..In12) preserves authored blend order cleanly.
+            size_t digitPos = pinName.size();
+            while (digitPos > 0 && pinName[digitPos - 1] >= '0' && pinName[digitPos - 1] <= '9')
+            {
+                --digitPos;
+            }
+            if (digitPos < pinName.size())
+            {
+                return std::atoi(pinName.c_str() + digitPos);
+            }
+            if (const NodeTypeDesc* type = FindNodeType(consumer.Type))
+            {
+                for (size_t k = 0; k < type->Inputs.size(); ++k)
+                {
+                    if (type->Inputs[k].Name == pinName) return static_cast<int>(k);
+                }
+            }
+            return 0;
+        };
+
+        for (const EditorLink& l : Links)
+        {
+            const auto itFrom = idxById.find(l.FromNode);
+            const auto itTo = idxById.find(l.ToNode);
+            if (itFrom == idxById.end() || itTo == idxById.end()) continue;
+            const int po = pinOrderOf(Nodes[itTo->second], l.ToPin);
+            inputsOf[itTo->second].push_back({itFrom->second, po});
+            outputsOf[itFrom->second].push_back({itTo->second, po});
+        }
+        for (size_t i = 0; i < Nodes.size(); ++i)
+        {
+            if (Nodes[i].Type == "UseCachedPose" && !Nodes[i].CacheName.empty())
+            {
+                for (size_t j = 0; j < Nodes.size(); ++j)
+                {
+                    if (Nodes[j].Type == "SaveCachedPose" && Nodes[j].CacheName == Nodes[i].CacheName)
+                    {
+                        inputsOf[i].push_back({j, 0});
+                        outputsOf[j].push_back({i, 0});
+                    }
+                }
+            }
+        }
+
+        // Longest path to sinks (Root sits at distToSink = 0 -> rightmost column, ALAP right-aligned).
+        std::vector<int> distToSink(Nodes.size(), -1);
+        std::vector<bool> visiting(Nodes.size(), false);
+        std::function<int(size_t)> computeDist = [&](size_t u) -> int
+        {
+            if (distToSink[u] >= 0) return distToSink[u];
+            if (visiting[u]) return 0; // cycle guard
+            visiting[u] = true;
+            int best = 0;
+            for (const auto& [v, _] : outputsOf[u])
+            {
+                best = std::max(best, 1 + computeDist(v));
+            }
+            visiting[u] = false;
+            distToSink[u] = best;
+            return best;
+        };
+
+        int maxDist = 0;
+        for (size_t i = 0; i < Nodes.size(); ++i)
+        {
+            maxDist = std::max(maxDist, computeDist(i));
+        }
+
+        const int numCols = maxDist + 1;
+        std::vector<std::vector<size_t>> cols(static_cast<size_t>(numCols));
+        std::vector<int> colOf(Nodes.size(), 0);
+        for (size_t i = 0; i < Nodes.size(); ++i)
+        {
+            const int c = maxDist - distToSink[i];
+            colOf[i] = c;
+            cols[static_cast<size_t>(c)].push_back(i);
+        }
+
+        // Order each column from right -> left by normalized nearest-column consumer rank & input pin order.
+        std::vector<float> normOrder(Nodes.size(), 0.5f);
+        std::vector<float> orderKey(Nodes.size(), 0.0f);
+        for (int c = numCols - 1; c >= 0; --c)
+        {
+            auto& col = cols[static_cast<size_t>(c)];
+            for (size_t idx : col)
+            {
+                if (outputsOf[idx].empty())
+                {
+                    orderKey[idx] = static_cast<float>(idx);
+                }
+                else
+                {
+                    int minConsCol = std::numeric_limits<int>::max();
+                    for (const auto& [v, _] : outputsOf[idx])
+                    {
+                        minConsCol = std::min(minConsCol, colOf[v]);
+                    }
+                    float sum = 0.0f;
+                    int count = 0;
+                    for (const auto& [v, pinOrd] : outputsOf[idx])
+                    {
+                        if (colOf[v] != minConsCol) continue;
+                        sum += normOrder[v] * 1000.0f + static_cast<float>(pinOrd);
+                        ++count;
+                    }
+                    orderKey[idx] = (count > 0) ? (sum / static_cast<float>(count)) : static_cast<float>(idx);
+                }
+            }
+            std::stable_sort(col.begin(), col.end(), [&](size_t a, size_t b)
+                             {
+                                 if (std::fabs(orderKey[a] - orderKey[b]) > 1e-4f)
+                                     return orderKey[a] < orderKey[b];
+                                 return a < b;
+                             });
+            const float denom = col.size() > 1 ? static_cast<float>(col.size() - 1) : 1.0f;
+            for (size_t r = 0; r < col.size(); ++r)
+            {
+                normOrder[col[r]] = col.size() > 1 ? (static_cast<float>(r) / denom) : 0.5f;
+            }
+        }
+
+        // Compute non-overlapping column X positions from maximum rendered width of each column.
+        std::vector<float> colX(static_cast<size_t>(numCols), 40.0f);
+        for (int c = 1; c < numCols; ++c)
+        {
+            float maxW = 220.0f;
+            for (size_t idx : cols[static_cast<size_t>(c - 1)])
+            {
+                maxW = std::max(maxW, sizes[idx].x);
+            }
+            colX[static_cast<size_t>(c)] = colX[static_cast<size_t>(c - 1)] + maxW + padX;
+        }
+
+        // Tag nodes connected to the leftmost column (main spine) vs auxiliary mid-spine short branches.
+        std::vector<bool> onMainSpine(Nodes.size(), false);
+        for (int c = 0; c < numCols; ++c)
+        {
+            for (size_t u : cols[static_cast<size_t>(c)])
+            {
+                if (c == 0)
+                {
+                    onMainSpine[u] = true;
+                }
+                else
+                {
+                    for (const auto& [p, _] : inputsOf[u])
+                    {
+                        if (onMainSpine[p])
+                        {
+                            onMainSpine[u] = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pass 1 (left -> right): lay out main spine smoothly centered on spine inputs, keeping zero overlap.
+        std::vector<float> posY(Nodes.size(), 40.0f);
+        for (int c = 0; c < numCols; ++c)
+        {
+            auto& col = cols[static_cast<size_t>(c)];
+            if (col.empty()) continue;
+
+            std::vector<float> desiredY(col.size(), 40.0f);
+            for (size_t r = 0; r < col.size(); ++r)
+            {
+                const size_t u = col[r];
+                float minCY = std::numeric_limits<float>::max();
+                float maxCY = -std::numeric_limits<float>::max();
+                bool usedSpineInput = false;
+                for (const auto& [p, _] : inputsOf[u])
+                {
+                    if (onMainSpine[u] && !onMainSpine[p]) continue;
+                    const float cy = posY[p] + 0.5f * sizes[p].y;
+                    minCY = std::min(minCY, cy);
+                    maxCY = std::max(maxCY, cy);
+                    usedSpineInput = true;
+                }
+                if (!usedSpineInput && !inputsOf[u].empty())
+                {
+                    for (const auto& [p, _] : inputsOf[u])
+                    {
+                        const float cy = posY[p] + 0.5f * sizes[p].y;
+                        minCY = std::min(minCY, cy);
+                        maxCY = std::max(maxCY, cy);
+                    }
+                    usedSpineInput = true;
+                }
+                if (usedSpineInput)
+                {
+                    desiredY[r] = 0.5f * (minCY + maxCY) - 0.5f * sizes[u].y;
+                }
+                else
+                {
+                    desiredY[r] = (r == 0) ? 40.0f : (desiredY[r - 1] + sizes[col[r - 1]].y + padY);
+                }
+            }
+
+            for (size_t r = 0; r < col.size(); ++r)
+            {
+                float y = std::max(40.0f, desiredY[r]);
+                if (r > 0)
+                {
+                    const float minY = posY[col[r - 1]] + sizes[col[r - 1]].y + padY;
+                    if (y < minY) y = minY;
+                }
+                posY[col[r]] = y;
+            }
+        }
+
+        // Pass 2 (right -> left): tuck mid-spine short branches (!onMainSpine) neatly beside their downstream
+        // consumers instead of leaving them stranded at y = 40 far above the main spine, while strictly keeping
+        // zero vertical overlap inside every column.
+        for (int c = numCols - 2; c >= 1; --c)
+        {
+            auto& col = cols[static_cast<size_t>(c)];
+            bool hasSideBranch = false;
+            for (size_t u : col)
+            {
+                if (!onMainSpine[u] && !outputsOf[u].empty())
+                {
+                    hasSideBranch = true;
+                    break;
+                }
+            }
+            if (!hasSideBranch) continue;
+
+            std::vector<std::pair<float, size_t>> ordered;
+            ordered.reserve(col.size());
+            for (size_t u : col)
+            {
+                float targetY = posY[u];
+                if (!onMainSpine[u] && !outputsOf[u].empty())
+                {
+                    float sumCY = 0.0f;
+                    for (const auto& [v, _] : outputsOf[u])
+                    {
+                        sumCY += posY[v] + 0.5f * sizes[v].y;
+                    }
+                    // Prefer placing auxiliary layer/clip branches just below the main spine node at the same Y.
+                    targetY = (sumCY / static_cast<float>(outputsOf[u].size())) - 0.5f * sizes[u].y + 1.0f;
+                }
+                ordered.push_back({targetY, u});
+            }
+            std::stable_sort(ordered.begin(), ordered.end(), [&](const auto& a, const auto& b) -> bool
+                             {
+                                 if (std::fabs(a.first - b.first) > 1e-3f) return a.first < b.first;
+                                 // Keep main spine node above side branch when targeting the same Y.
+                                 if (onMainSpine[a.second] != onMainSpine[b.second]) return static_cast<bool>(onMainSpine[a.second]);
+                                 return a.second < b.second;
+                             });
+            for (size_t r = 0; r < ordered.size(); ++r)
+            {
+                const size_t u = ordered[r].second;
+                float y = std::max(40.0f, ordered[r].first);
+                if (r > 0)
+                {
+                    const size_t prev = ordered[r - 1].second;
+                    const float minY = posY[prev] + sizes[prev].y + padY;
+                    if (y < minY) y = minY;
+                }
+                posY[u] = y;
+            }
+        }
+
+        // Write back clean coordinates.
+        for (size_t i = 0; i < Nodes.size(); ++i)
+        {
+            Nodes[i].PosX = colX[static_cast<size_t>(colOf[i])];
+            Nodes[i].PosY = posY[i];
+        }
     }
 } // namespace RAnimation
