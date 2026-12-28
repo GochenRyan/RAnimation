@@ -31,7 +31,7 @@ namespace RAnimation
 
         nri::Pipeline* CreateSkinningPipeline(RenderContext& context,
                                               const char* vertexShader,
-                                              const char* fragmentShader = SHADER_SRC_DIR "/SkeletalAnimIK/assimp_skinning.fs",
+                                              const char* fragmentShader = "shaders/assimp_skinning.fs",
                                               nri::FillMode fillMode = nri::FillMode::SOLID,
                                               nri::CullMode cullMode = nri::CullMode::BACK,
                                               bool depthWrite = true,
@@ -171,10 +171,10 @@ namespace RAnimation
             return false;
         }
 
-        const char* kSkinVS = SHADER_SRC_DIR "/SkeletalAnimIK/assimp_skinning.vs";
-        const char* kCrowdVS = SHADER_SRC_DIR "/SkeletalAnimIK/assimp_skinning_crowd.vs";
-        const char* kSolidFS = SHADER_SRC_DIR "/SkeletalAnimIK/assimp_skinning.fs";
-        const char* kWireFS = SHADER_SRC_DIR "/SkeletalAnimIK/wireframe.fs";
+        const char* kSkinVS = "shaders/assimp_skinning.vs";
+        const char* kCrowdVS = "shaders/assimp_skinning_crowd.vs";
+        const char* kSolidFS = "shaders/assimp_skinning.fs";
+        const char* kWireFS = "shaders/wireframe.fs";
         const nri::DepthBiasDesc kOverlayBias = {2.0f, 0.0f, 1.5f};
 
         mPipeline = CreateSkinningPipeline(context, kSkinVS, kSolidFS, nri::FillMode::SOLID, nri::CullMode::BACK, true);

@@ -63,8 +63,17 @@ namespace RAnimation
         bool init(unsigned int width, unsigned int height, std::string title);
         // Applies the smoke-test options after init (scene import, tier, graph, crowd). Returns false on error.
         bool ApplySmokeTestOptions(const SmokeTestOptions& options);
+        // Executes one frame (shared by desktop MainLoop and iOS SDL_AppIterate). Returns false to exit.
+        bool StepFrame(bool pollEvents = true);
+        void HandleCallbackEvent(const SDL_Event& e);
+        void BeginCallbackFrame();
         void MainLoop();
         void Cleanup();
+        // Mobile UI helpers
+        bool LoadLevelByLogicalPath(const std::string& levelLogicalPath, std::string& outStatus);
+        bool SyncRemoteAndReload(std::string& outStatus);
+        bool UploadLatestReplayToPc(std::string& outStatus);
+        void SpawnCrowdNpcs(int count);
     private:
         void printFrameStats(const char* tag) const;
         void runVerification();
@@ -221,5 +230,12 @@ namespace RAnimation
 
         // Window title without the mode suffix; a "  [edit]" tag is appended while in Edit mode.
         std::string mBaseTitle;
+
+        // Mobile runtime state (StepFrame timing, resolution scaling, ProMotion pacing).
+        float mResolutionScale = 1.0f;
+        int mTargetFps = 60;
+        double mLastFrameTimeSec = 0.0;
+        bool mFrameClockInitialized = false;
+        bool mLastEditModeTitle = false;
     };
 } // namespace RAnimation

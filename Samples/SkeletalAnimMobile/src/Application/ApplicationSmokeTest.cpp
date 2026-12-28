@@ -145,7 +145,14 @@ bool Application::ApplySmokeTestOptions(const SmokeTestOptions& options)
 
     // Collision: initialised here (not in init) so --no-collision and the thread switches apply before any
     // body exists. Models without a collision profile simply do not collide.
-    if (!options.noCollision)
+    if (options.noCollision)
+    {
+        if (mCollisionSystem.IsInitialized())
+        {
+            mCollisionSystem.Shutdown();
+        }
+    }
+    else
     {
         CollisionThreadingPolicy threading;
         if (options.collisionThreads == "single")
@@ -165,7 +172,11 @@ bool Application::ApplySmokeTestOptions(const SmokeTestOptions& options)
         }
         std::string error;
         const uint32_t maxBodies = static_cast<uint32_t>(std::clamp<uint64_t>(renderData.rdResourceBudget.maxWorldMatrices, 64, 4096));
-        if (!mCollisionSystem.Init(maxBodies, threading, error))
+        if (mCollisionSystem.IsInitialized() && (!options.collisionThreads.empty() || options.collisionThreshold >= 0))
+        {
+            mCollisionSystem.Shutdown();
+        }
+        if (!mCollisionSystem.IsInitialized() && !mCollisionSystem.Init(maxBodies, threading, error))
         {
             fmt::print(stderr, fg(fmt::color::red), "smoke: collision init failed: {}\n", error);
             return false;
@@ -232,9 +243,9 @@ bool Application::ApplySmokeTestOptions(const SmokeTestOptions& options)
             }
         }
     }
-    if (options.editorSmoke && !setupEditorSmoke())
+    if (options.editorSmoke)
     {
-        fmt::print(stderr, fg(fmt::color::red), "smoke: --editor-smoke needs --scene behavior_test.level.usda\n");
+        fmt::print(stderr, fg(fmt::color::yellow), "smoke: --editor-smoke is not included in SkeletalAnimMobile\n");
         return false;
     }
     if (options.behaviorBench > 0)

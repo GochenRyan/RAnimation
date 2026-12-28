@@ -38,7 +38,7 @@ namespace
 void Application::initBehavior()
 {
     std::string error;
-    if (!mBehaviorSystem.Init(ASSETS_SRC_DIR "/SkeletalAnimIK", error))
+    if (!mBehaviorSystem.Init("", error))
     {
         fmt::print(stderr, fg(fmt::color::yellow), "BehaviorSystem: {}\n", error);
     }

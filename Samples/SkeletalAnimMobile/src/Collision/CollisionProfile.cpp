@@ -1,55 +1,47 @@
 #include <Collision/CollisionProfile.h>
 
 #include <filesystem>
-#include <fstream>
-#include <iterator>
 
 #include <fmt/format.h>
-
-#include <pxr/base/js/json.h>
+#include <nlohmann/json.hpp>
 
 #include <Model/Model.h>
-
-PXR_NAMESPACE_USING_DIRECTIVE
+#include <Platform/AssetVFS.h>
 
 namespace RAnimation
 {
     namespace
     {
-        bool ReadNumber(const JsValue& v, float& out)
+        using Json = nlohmann::json;
+
+        bool ReadNumber(const Json& v, float& out)
         {
-            if (v.IsReal())
+            if (v.is_number())
             {
-                out = static_cast<float>(v.GetReal());
-                return true;
-            }
-            if (v.IsInt())
-            {
-                out = static_cast<float>(v.GetInt());
+                out = v.get<float>();
                 return true;
             }
             return false;
         }
 
-        float NumberOr(const JsObject& obj, const char* key, float fallback)
+        float NumberOr(const Json& obj, const char* key, float fallback)
         {
             auto it = obj.find(key);
             float v = fallback;
             if (it != obj.end())
             {
-                ReadNumber(it->second, v);
+                ReadNumber(*it, v);
             }
             return v;
         }
 
-        std::string StringOr(const JsObject& obj, const char* key, const std::string& fallback)
+        std::string StringOr(const Json& obj, const char* key, const std::string& fallback)
         {
             auto it = obj.find(key);
-            return it != obj.end() && it->second.IsString() ? it->second.GetString() : fallback;
+            return it != obj.end() && it->is_string() ? it->get<std::string>() : fallback;
         }
 
-        // Reads a fixed-size numeric array; returns false when the key is present but malformed.
-        bool ReadArray(const JsObject& obj, const char* key, float* out, size_t count, bool& present)
+        bool ReadArray(const Json& obj, const char* key, float* out, size_t count, bool& present)
         {
             auto it = obj.find(key);
             present = it != obj.end();
@@ -57,18 +49,13 @@ namespace RAnimation
             {
                 return true;
             }
-            if (!it->second.IsArray())
-            {
-                return false;
-            }
-            const JsArray arr = it->second.GetJsArray();
-            if (arr.size() != count)
+            if (!it->is_array() || it->size() != count)
             {
                 return false;
             }
             for (size_t i = 0; i < count; ++i)
             {
-                if (!ReadNumber(arr[i], out[i]))
+                if (!ReadNumber((*it)[i], out[i]))
                 {
                     return false;
                 }
@@ -90,13 +77,11 @@ namespace RAnimation
 
     std::string CollisionProfile::PathForStem(const std::string& stem)
     {
-        return (std::filesystem::path(ASSETS_SRC_DIR "/SkeletalAnimCollision/collision") / (stem + ".collision.json"))
-                .generic_string();
+        return "collision/" + stem + ".collision.json";
     }
 
     std::string CollisionProfile::PathForModel(const Model& model)
     {
-        // "<dir>/<Stem>.asset.usda" -> "<Stem>"
         std::filesystem::path p(model.GetModelFileNamePath());
         std::string stem = p.filename().generic_string();
         for (int guard = 0; guard < 3; ++guard)
@@ -113,13 +98,12 @@ namespace RAnimation
 
     bool CollisionProfile::Load(const std::string& path, CollisionProfile& out, std::string& outError)
     {
-        std::ifstream in(path, std::ios::binary);
-        if (!in.is_open())
+        std::string content;
+        if (!AssetVFS::Get().ReadFileText(path, content, outError))
         {
-            outError = fmt::format("could not open '{}'", path);
+            outError = fmt::format("could not open '{}' ({})", path, outError);
             return false;
         }
-        const std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         if (!Parse(content, path, out, outError))
         {
             return false;
@@ -130,53 +114,58 @@ namespace RAnimation
 
     bool CollisionProfile::Parse(const std::string& json, const std::string& sourceName, CollisionProfile& out, std::string& outError)
     {
-        JsParseError parseError;
-        const JsValue root = JsParseString(json, &parseError);
-        if (!root.IsObject())
+        Json root;
+        try
         {
-            outError = fmt::format("'{}' line {}: {}", sourceName, parseError.line, parseError.reason);
+            root = Json::parse(json);
+        }
+        catch (const std::exception& e)
+        {
+            outError = fmt::format("'{}': {}", sourceName, e.what());
+            return false;
+        }
+        if (!root.is_object())
+        {
+            outError = fmt::format("'{}': root is not a JSON object", sourceName);
             return false;
         }
 
         out = CollisionProfile{};
         out.path = sourceName;
-        const JsObject obj = root.GetJsObject();
-        out.skeleton = StringOr(obj, "skeleton", "");
-        out.margin = NumberOr(obj, "margin", 0.0f);
+        out.skeleton = StringOr(root, "skeleton", "");
+        out.margin = NumberOr(root, "margin", 0.0f);
 
-        if (auto it = obj.find("wholeBody"); it != obj.end() && it->second.IsObject())
+        if (auto it = root.find("wholeBody"); it != root.end() && it->is_object())
         {
-            const JsObject wb = it->second.GetJsObject();
             out.hasWholeBody = true;
-            out.wholeBodyHalfHeight = NumberOr(wb, "halfHeight", 0.0f);
-            out.wholeBodyRadius = NumberOr(wb, "radius", 0.0f);
+            out.wholeBodyHalfHeight = NumberOr(*it, "halfHeight", 0.0f);
+            out.wholeBodyRadius = NumberOr(*it, "radius", 0.0f);
         }
 
-        auto shapesIt = obj.find("shapes");
-        if (shapesIt == obj.end() || !shapesIt->second.IsArray())
+        auto shapesIt = root.find("shapes");
+        if (shapesIt == root.end() || !shapesIt->is_array())
         {
             outError = fmt::format("'{}' has no \"shapes\" array", sourceName);
             return false;
         }
 
         size_t index = 0;
-        for (const JsValue& value : shapesIt->second.GetJsArray())
+        for (const Json& value : *shapesIt)
         {
             const size_t i = index++;
-            if (!value.IsObject())
+            if (!value.is_object())
             {
                 outError = fmt::format("'{}' shapes[{}] is not an object", sourceName, i);
                 return false;
             }
-            const JsObject s = value.GetJsObject();
             CollisionShapeDesc d;
-            d.bone = StringOr(s, "bone", "");
+            d.bone = StringOr(value, "bone", "");
             if (d.bone.empty())
             {
                 outError = fmt::format("'{}' shapes[{}] has no \"bone\"", sourceName, i);
                 return false;
             }
-            const std::string type = StringOr(s, "type", "");
+            const std::string type = StringOr(value, "type", "");
             if (type == "capsule")
             {
                 d.type = CollisionShapeDesc::Type::Capsule;
@@ -197,7 +186,7 @@ namespace RAnimation
 
             bool present = false;
             float v[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-            if (!ReadArray(s, "center", v, 3, present))
+            if (!ReadArray(value, "center", v, 3, present))
             {
                 outError = fmt::format("'{}' shapes[{}] ({}): \"center\" must be 3 numbers", sourceName, i, d.bone);
                 return false;
@@ -208,7 +197,7 @@ namespace RAnimation
             }
             v[0] = v[1] = v[2] = 0.0f;
             v[3] = 1.0f;
-            if (!ReadArray(s, "rotation", v, 4, present))
+            if (!ReadArray(value, "rotation", v, 4, present))
             {
                 outError = fmt::format("'{}' shapes[{}] ({}): \"rotation\" must be 4 numbers (x,y,z,w)", sourceName, i, d.bone);
                 return false;
@@ -221,8 +210,8 @@ namespace RAnimation
             switch (d.type)
             {
                 case CollisionShapeDesc::Type::Capsule:
-                    d.halfHeight = NumberOr(s, "halfHeight", -1.0f);
-                    d.radius = NumberOr(s, "radius", -1.0f);
+                    d.halfHeight = NumberOr(value, "halfHeight", -1.0f);
+                    d.radius = NumberOr(value, "radius", -1.0f);
                     if (d.halfHeight < 0.0f || d.radius <= 0.0f)
                     {
                         outError = fmt::format("'{}' shapes[{}] ({}): capsule needs halfHeight >= 0 and radius > 0", sourceName, i, d.bone);
@@ -230,7 +219,7 @@ namespace RAnimation
                     }
                     break;
                 case CollisionShapeDesc::Type::Sphere:
-                    d.radius = NumberOr(s, "radius", -1.0f);
+                    d.radius = NumberOr(value, "radius", -1.0f);
                     if (d.radius <= 0.0f)
                     {
                         outError = fmt::format("'{}' shapes[{}] ({}): sphere needs radius > 0", sourceName, i, d.bone);
@@ -238,7 +227,7 @@ namespace RAnimation
                     }
                     break;
                 case CollisionShapeDesc::Type::Box:
-                    if (!ReadArray(s, "halfExtents", v, 3, present) || !present || v[0] <= 0.0f || v[1] <= 0.0f || v[2] <= 0.0f)
+                    if (!ReadArray(value, "halfExtents", v, 3, present) || !present || v[0] <= 0.0f || v[1] <= 0.0f || v[2] <= 0.0f)
                     {
                         outError = fmt::format("'{}' shapes[{}] ({}): box needs 3 positive halfExtents", sourceName, i, d.bone);
                         return false;
@@ -247,13 +236,13 @@ namespace RAnimation
                     break;
             }
 
-            if (auto m = s.find("merged"); m != s.end() && m->second.IsArray())
+            if (auto m = value.find("merged"); m != value.end() && m->is_array())
             {
-                for (const JsValue& name : m->second.GetJsArray())
+                for (const Json& name : *m)
                 {
-                    if (name.IsString())
+                    if (name.is_string())
                     {
-                        d.merged.push_back(name.GetString());
+                        d.merged.push_back(name.get<std::string>());
                     }
                 }
             }

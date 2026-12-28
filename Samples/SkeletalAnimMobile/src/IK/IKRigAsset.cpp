@@ -6,68 +6,59 @@
 #include <sstream>
 
 #include <fmt/format.h>
-#include <pxr/base/js/json.h>
+#include <nlohmann/json.hpp>
 
 #include <IK/IKMath.h>
 #include <Model/Model.h>
 #include <Model/Node.h>
-
-PXR_NAMESPACE_USING_DIRECTIVE
+#include <Platform/AssetVFS.h>
 
 namespace RAnimation
 {
     namespace
     {
-        float ReadFloat(const JsObject& obj, const char* key, float fallback)
+        using Json = nlohmann::json;
+
+        float ReadFloat(const Json& obj, const char* key, float fallback)
         {
             auto it = obj.find(key);
-            if (it == obj.end()) return fallback;
-            if (it->second.IsReal()) return static_cast<float>(it->second.GetReal());
-            if (it->second.IsInt()) return static_cast<float>(it->second.GetInt());
-            return fallback;
+            if (it == obj.end() || !it->is_number()) return fallback;
+            return it->get<float>();
         }
 
-        int ReadInt(const JsObject& obj, const char* key, int fallback)
+        int ReadInt(const Json& obj, const char* key, int fallback)
         {
             auto it = obj.find(key);
-            if (it == obj.end()) return fallback;
-            if (it->second.IsInt()) return static_cast<int>(it->second.GetInt());
-            if (it->second.IsReal()) return static_cast<int>(it->second.GetReal());
-            return fallback;
+            if (it == obj.end() || !it->is_number()) return fallback;
+            return it->get<int>();
         }
 
-        bool ReadBool(const JsObject& obj, const char* key, bool fallback)
+        bool ReadBool(const Json& obj, const char* key, bool fallback)
         {
             auto it = obj.find(key);
-            return it != obj.end() && it->second.IsBool() ? it->second.GetBool() : fallback;
+            return it != obj.end() && it->is_boolean() ? it->get<bool>() : fallback;
         }
 
-        std::string ReadString(const JsObject& obj, const char* key, const std::string& fallback = "")
+        std::string ReadString(const Json& obj, const char* key, const std::string& fallback = "")
         {
             auto it = obj.find(key);
-            return it != obj.end() && it->second.IsString() ? it->second.GetString() : fallback;
+            return it != obj.end() && it->is_string() ? it->get<std::string>() : fallback;
         }
 
-        glm::vec3 ReadVec3(const JsObject& obj, const char* key, const glm::vec3& fallback)
+        glm::vec3 ReadVec3(const Json& obj, const char* key, const glm::vec3& fallback)
         {
             auto it = obj.find(key);
-            if (it == obj.end() || !it->second.IsArray()) return fallback;
-            const JsArray& arr = it->second.GetJsArray();
-            if (arr.size() < 3) return fallback;
+            if (it == obj.end() || !it->is_array() || it->size() < 3) return fallback;
             auto at = [&](size_t i) -> float
             {
-                if (arr[i].IsReal()) return static_cast<float>(arr[i].GetReal());
-                if (arr[i].IsInt()) return static_cast<float>(arr[i].GetInt());
-                return fallback[static_cast<int>(i)];
+                return (*it)[i].is_number() ? (*it)[i].get<float>() : fallback[static_cast<int>(i)];
             };
             return glm::vec3(at(0), at(1), at(2));
         }
 
-        JsArray Vec3ToJs(const glm::vec3& v)
+        Json Vec3ToJson(const glm::vec3& v)
         {
-            return JsArray{JsValue(static_cast<double>(v.x)),
-                           JsValue(static_cast<double>(v.y)),
-                           JsValue(static_cast<double>(v.z))};
+            return Json::array({static_cast<double>(v.x), static_cast<double>(v.y), static_cast<double>(v.z)});
         }
     } // namespace
 
@@ -75,7 +66,7 @@ namespace RAnimation
     {
         const std::filesystem::path asset(modelUsdPath);
         std::string stem = asset.filename().generic_string();
-        for (const char* suffix : {".asset.usda", ".asset.usd", ".asset.usdc", ".usda", ".usd", ".usdc"})
+        for (const char* suffix : {".asset.usda", ".asset.usd", ".asset.usdc", ".rmodel", ".usda", ".usd", ".usdc"})
         {
             const std::string s = suffix;
             if (stem.size() > s.size() && stem.compare(stem.size() - s.size(), s.size(), s) == 0)
@@ -98,29 +89,35 @@ namespace RAnimation
         mLimitIndexByNode.clear();
         mChains.clear();
 
-        std::ifstream file(path);
-        if (!file.is_open())
+        std::string text;
+        if (!AssetVFS::Get().ReadFileText(path, text, outError))
         {
-            outError = fmt::format("cannot open '{}'", path);
+            outError = fmt::format("cannot open '{}' ({})", path, outError);
             return false;
         }
 
-        JsParseError parseErr;
-        const JsValue rootVal = JsParseStream(file, &parseErr);
-        if (rootVal.IsNull() || !rootVal.IsObject())
+        Json root;
+        try
         {
-            outError = fmt::format("JSON parse error in '{}' at line {}:{}: {}",
-                                   path, parseErr.line, parseErr.column, parseErr.reason);
+            root = Json::parse(text);
+        }
+        catch (const std::exception& e)
+        {
+            outError = fmt::format("JSON parse error in '{}': {}", path, e.what());
+            return false;
+        }
+        if (!root.is_object())
+        {
+            outError = fmt::format("JSON root in '{}' is not an object", path);
             return false;
         }
 
-        const JsObject& root = rootVal.GetJsObject();
         mVersion = ReadInt(root, "version", 1);
         mSkeletonName = ReadString(root, "skeleton", "Unknown");
 
-        if (auto it = root.find("metrics"); it != root.end() && it->second.IsObject())
+        if (auto it = root.find("metrics"); it != root.end() && it->is_object())
         {
-            const JsObject& m = it->second.GetJsObject();
+            const Json& m = *it;
             mMetrics.footHeightOffset = ReadFloat(m, "footHeightOffset", mMetrics.footHeightOffset);
             mMetrics.handNormalOffset = ReadFloat(m, "handNormalOffset", mMetrics.handNormalOffset);
             mMetrics.pelvisRestHeight = ReadFloat(m, "pelvisRestHeight", mMetrics.pelvisRestHeight);
@@ -130,23 +127,22 @@ namespace RAnimation
             mMetrics.footForwardAxis = glm::normalize(ReadVec3(m, "footForwardAxis", mMetrics.footForwardAxis));
         }
 
-        if (auto it = root.find("semanticMap"); it != root.end() && it->second.IsObject())
+        if (auto it = root.find("semanticMap"); it != root.end() && it->is_object())
         {
-            for (const auto& [k, v] : it->second.GetJsObject())
+            for (auto sit = it->begin(); sit != it->end(); ++sit)
             {
-                if (v.IsString())
+                if (sit.value().is_string())
                 {
-                    mSemanticMap[k] = v.GetString();
+                    mSemanticMap[sit.key()] = sit.value().get<std::string>();
                 }
             }
         }
 
-        if (auto it = root.find("twistDrivers"); it != root.end() && it->second.IsArray())
+        if (auto it = root.find("twistDrivers"); it != root.end() && it->is_array())
         {
-            for (const JsValue& elem : it->second.GetJsArray())
+            for (const Json& o : *it)
             {
-                if (!elem.IsObject()) continue;
-                const JsObject& o = elem.GetJsObject();
+                if (!o.is_object()) continue;
                 IKTwistDriver d;
                 d.drivenBone = ReadString(o, "drivenBone");
                 d.parentBone = ReadString(o, "parentBone");
@@ -165,12 +161,11 @@ namespace RAnimation
             }
         }
 
-        if (auto it = root.find("jointLimits"); it != root.end() && it->second.IsArray())
+        if (auto it = root.find("jointLimits"); it != root.end() && it->is_array())
         {
-            for (const JsValue& elem : it->second.GetJsArray())
+            for (const Json& o : *it)
             {
-                if (!elem.IsObject()) continue;
-                const JsObject& o = elem.GetJsObject();
+                if (!o.is_object()) continue;
                 IKJointLimit lim;
                 lim.bone = ReadString(o, "bone");
                 const std::string typeStr = ReadString(o, "type", "SwingTwist");
@@ -209,29 +204,27 @@ namespace RAnimation
             }
         }
 
-        if (auto it = root.find("chains"); it != root.end() && it->second.IsArray())
+        if (auto it = root.find("chains"); it != root.end() && it->is_array())
         {
-            for (const JsValue& elem : it->second.GetJsArray())
+            for (const Json& o : *it)
             {
-                if (!elem.IsObject()) continue;
-                const JsObject& o = elem.GetJsObject();
+                if (!o.is_object()) continue;
                 IKChainDesc c;
                 c.name = ReadString(o, "name");
                 c.solver = ParseIKSolverType(ReadString(o, "solver", "TwoBone"));
                 c.targetName = ReadString(o, "targetName", c.name);
-                if (auto bi = o.find("bones"); bi != o.end() && bi->second.IsArray())
+                if (auto bi = o.find("bones"); bi != o.end() && bi->is_array())
                 {
-                    for (const JsValue& bv : bi->second.GetJsArray())
+                    for (const Json& bv : *bi)
                     {
-                        if (bv.IsString()) c.bones.push_back(bv.GetString());
+                        if (bv.is_string()) c.bones.push_back(bv.get<std::string>());
                     }
                 }
-                if (auto wi = o.find("boneWeights"); wi != o.end() && wi->second.IsArray())
+                if (auto wi = o.find("boneWeights"); wi != o.end() && wi->is_array())
                 {
-                    for (const JsValue& wv : wi->second.GetJsArray())
+                    for (const Json& wv : *wi)
                     {
-                        if (wv.IsReal()) c.boneWeights.push_back(static_cast<float>(wv.GetReal()));
-                        else if (wv.IsInt()) c.boneWeights.push_back(static_cast<float>(wv.GetInt()));
+                        if (wv.is_number()) c.boneWeights.push_back(wv.get<float>());
                     }
                 }
                 c.defaultPoleLocal = ReadVec3(o, "defaultPoleLocal", c.defaultPoleLocal);
@@ -269,112 +262,108 @@ namespace RAnimation
 
     bool IKRigAsset::SaveToFile(const std::string& path, std::string& outError) const
     {
-        JsObject root;
-        root["version"] = JsValue(mVersion);
-        root["skeleton"] = JsValue(mSkeletonName);
-        root["units"] = JsValue(std::string("m"));
+        Json root = Json::object();
+        root["version"] = mVersion;
+        root["skeleton"] = mSkeletonName;
+        root["units"] = "m";
 
-        JsObject metrics;
-        metrics["footHeightOffset"] = JsValue(static_cast<double>(mMetrics.footHeightOffset));
-        metrics["handNormalOffset"] = JsValue(static_cast<double>(mMetrics.handNormalOffset));
-        metrics["pelvisRestHeight"] = JsValue(static_cast<double>(mMetrics.pelvisRestHeight));
-        metrics["headAimAxis"] = JsValue(Vec3ToJs(mMetrics.headAimAxis));
-        metrics["headUpAxis"] = JsValue(Vec3ToJs(mMetrics.headUpAxis));
-        metrics["footUpAxis"] = JsValue(Vec3ToJs(mMetrics.footUpAxis));
-        metrics["footForwardAxis"] = JsValue(Vec3ToJs(mMetrics.footForwardAxis));
-        root["metrics"] = JsValue(metrics);
+        Json metrics = Json::object();
+        metrics["footHeightOffset"] = static_cast<double>(mMetrics.footHeightOffset);
+        metrics["handNormalOffset"] = static_cast<double>(mMetrics.handNormalOffset);
+        metrics["pelvisRestHeight"] = static_cast<double>(mMetrics.pelvisRestHeight);
+        metrics["headAimAxis"] = Vec3ToJson(mMetrics.headAimAxis);
+        metrics["headUpAxis"] = Vec3ToJson(mMetrics.headUpAxis);
+        metrics["footUpAxis"] = Vec3ToJson(mMetrics.footUpAxis);
+        metrics["footForwardAxis"] = Vec3ToJson(mMetrics.footForwardAxis);
+        root["metrics"] = std::move(metrics);
 
-        JsObject sem;
+        Json sem = Json::object();
         for (const auto& [k, v] : mSemanticMap)
         {
-            sem[k] = JsValue(v);
+            sem[k] = v;
         }
-        root["semanticMap"] = JsValue(sem);
+        root["semanticMap"] = std::move(sem);
 
-        JsArray twists;
+        Json twists = Json::array();
         for (const IKTwistDriver& d : mTwistDrivers)
         {
-            JsObject o;
-            o["drivenBone"] = JsValue(d.drivenBone);
-            o["parentBone"] = JsValue(d.parentBone);
-            o["sourceBone"] = JsValue(d.sourceBone);
-            o["mode"] = JsValue(std::string(d.mode == TwistDriverMode::ProximalSelf ? "proximalSelf" : "distalChild"));
-            o["twistAxis"] = JsValue(Vec3ToJs(d.twistAxis));
-            o["ratio"] = JsValue(static_cast<double>(d.ratio));
-            twists.push_back(JsValue(o));
+            Json o = Json::object();
+            o["drivenBone"] = d.drivenBone;
+            o["parentBone"] = d.parentBone;
+            o["sourceBone"] = d.sourceBone;
+            o["mode"] = d.mode == TwistDriverMode::ProximalSelf ? "proximalSelf" : "distalChild";
+            o["twistAxis"] = Vec3ToJson(d.twistAxis);
+            o["ratio"] = static_cast<double>(d.ratio);
+            twists.push_back(std::move(o));
         }
-        root["twistDrivers"] = JsValue(twists);
+        root["twistDrivers"] = std::move(twists);
 
-        JsArray limits;
+        Json limits = Json::array();
         for (const IKJointLimit& l : mJointLimits)
         {
-            JsObject o;
-            o["bone"] = JsValue(l.bone);
-            o["type"] = JsValue(std::string(l.type == IKLimitType::Hinge ? "Hinge"
-                                            : (l.type == IKLimitType::SwingTwist ? "SwingTwist" : "None")));
+            Json o = Json::object();
+            o["bone"] = l.bone;
+            o["type"] = l.type == IKLimitType::Hinge ? "Hinge"
+                      : (l.type == IKLimitType::SwingTwist ? "SwingTwist" : "None");
             if (l.type == IKLimitType::Hinge)
             {
-                o["hingeAxis"] = JsValue(Vec3ToJs(l.hingeAxis));
-                o["minAngleDeg"] = JsValue(static_cast<double>(l.minAngleDeg));
-                o["maxAngleDeg"] = JsValue(static_cast<double>(l.maxAngleDeg));
+                o["hingeAxis"] = Vec3ToJson(l.hingeAxis);
+                o["minAngleDeg"] = static_cast<double>(l.minAngleDeg);
+                o["maxAngleDeg"] = static_cast<double>(l.maxAngleDeg);
             }
             else if (l.type == IKLimitType::SwingTwist)
             {
-                o["twistAxis"] = JsValue(Vec3ToJs(l.twistAxis));
-                o["swingPosXDeg"] = JsValue(static_cast<double>(l.swingPosXDeg));
-                o["swingNegXDeg"] = JsValue(static_cast<double>(l.swingNegXDeg));
-                o["swingPosZDeg"] = JsValue(static_cast<double>(l.swingPosZDeg));
-                o["swingNegZDeg"] = JsValue(static_cast<double>(l.swingNegZDeg));
-                o["twistMinDeg"] = JsValue(static_cast<double>(l.twistMinDeg));
-                o["twistMaxDeg"] = JsValue(static_cast<double>(l.twistMaxDeg));
+                o["twistAxis"] = Vec3ToJson(l.twistAxis);
+                o["swingPosXDeg"] = static_cast<double>(l.swingPosXDeg);
+                o["swingNegXDeg"] = static_cast<double>(l.swingNegXDeg);
+                o["swingPosZDeg"] = static_cast<double>(l.swingPosZDeg);
+                o["swingNegZDeg"] = static_cast<double>(l.swingNegZDeg);
+                o["twistMinDeg"] = static_cast<double>(l.twistMinDeg);
+                o["twistMaxDeg"] = static_cast<double>(l.twistMaxDeg);
             }
-            o["stiffness"] = JsValue(static_cast<double>(l.stiffness));
-            o["softness"] = JsValue(static_cast<double>(l.softness));
-            limits.push_back(JsValue(o));
+            o["stiffness"] = static_cast<double>(l.stiffness);
+            o["softness"] = static_cast<double>(l.softness);
+            limits.push_back(std::move(o));
         }
-        root["jointLimits"] = JsValue(limits);
+        root["jointLimits"] = std::move(limits);
 
-        JsArray chains;
+        Json chains = Json::array();
         for (const IKChainDesc& c : mChains)
         {
-            JsObject o;
-            o["name"] = JsValue(c.name);
-            o["solver"] = JsValue(std::string(IKSolverTypeName(c.solver)));
-            o["targetName"] = JsValue(c.targetName);
-            JsArray bones;
-            for (const std::string& b : c.bones) bones.push_back(JsValue(b));
-            o["bones"] = JsValue(bones);
+            Json o = Json::object();
+            o["name"] = c.name;
+            o["solver"] = IKSolverTypeName(c.solver);
+            o["targetName"] = c.targetName;
+            o["bones"] = c.bones;
             if (!c.boneWeights.empty())
             {
-                JsArray ws;
-                for (float w : c.boneWeights) ws.push_back(JsValue(static_cast<double>(w)));
-                o["boneWeights"] = JsValue(ws);
+                o["boneWeights"] = c.boneWeights;
             }
-            o["defaultPoleLocal"] = JsValue(Vec3ToJs(c.defaultPoleLocal));
-            o["weight"] = JsValue(static_cast<double>(c.weight));
-            o["softExtensionStart"] = JsValue(static_cast<double>(c.softExtensionStart));
-            o["allowStretch"] = JsValue(c.allowStretch);
-            o["maxStretchRatio"] = JsValue(static_cast<double>(c.maxStretchRatio));
-            o["aimAxis"] = JsValue(Vec3ToJs(c.aimAxis));
-            o["upAxis"] = JsValue(Vec3ToJs(c.upAxis));
-            o["clampAngleDeg"] = JsValue(static_cast<double>(c.clampAngleDeg));
-            o["deadZoneDeg"] = JsValue(static_cast<double>(c.deadZoneDeg));
-            o["fadeOutAngleDeg"] = JsValue(static_cast<double>(c.fadeOutAngleDeg));
-            o["maxIterations"] = JsValue(c.maxIterations);
-            o["tolerance"] = JsValue(static_cast<double>(c.tolerance));
-            o["dampingLambda"] = JsValue(static_cast<double>(c.dampingLambda));
-            o["splineTangentScale"] = JsValue(static_cast<double>(c.splineTangentScale));
-            o["splineTwistDistribution"] = JsValue(static_cast<double>(c.splineTwistDistribution));
-            o["splinePreserveLength"] = JsValue(c.splinePreserveLength);
-            o["jacobianNullSpaceWeight"] = JsValue(static_cast<double>(c.jacobianNullSpaceWeight));
-            o["jacobianStepScale"] = JsValue(static_cast<double>(c.jacobianStepScale));
-            o["pbikPelvisStiffness"] = JsValue(static_cast<double>(c.pbikPelvisStiffness));
-            o["pbikComPullWeight"] = JsValue(static_cast<double>(c.pbikComPullWeight));
-            o["pbikLockRoot"] = JsValue(c.pbikLockRoot);
-            o["enabled"] = JsValue(c.enabled);
-            chains.push_back(JsValue(o));
+            o["defaultPoleLocal"] = Vec3ToJson(c.defaultPoleLocal);
+            o["weight"] = static_cast<double>(c.weight);
+            o["softExtensionStart"] = static_cast<double>(c.softExtensionStart);
+            o["allowStretch"] = c.allowStretch;
+            o["maxStretchRatio"] = static_cast<double>(c.maxStretchRatio);
+            o["aimAxis"] = Vec3ToJson(c.aimAxis);
+            o["upAxis"] = Vec3ToJson(c.upAxis);
+            o["clampAngleDeg"] = static_cast<double>(c.clampAngleDeg);
+            o["deadZoneDeg"] = static_cast<double>(c.deadZoneDeg);
+            o["fadeOutAngleDeg"] = static_cast<double>(c.fadeOutAngleDeg);
+            o["maxIterations"] = c.maxIterations;
+            o["tolerance"] = static_cast<double>(c.tolerance);
+            o["dampingLambda"] = static_cast<double>(c.dampingLambda);
+            o["splineTangentScale"] = static_cast<double>(c.splineTangentScale);
+            o["splineTwistDistribution"] = static_cast<double>(c.splineTwistDistribution);
+            o["splinePreserveLength"] = c.splinePreserveLength;
+            o["jacobianNullSpaceWeight"] = static_cast<double>(c.jacobianNullSpaceWeight);
+            o["jacobianStepScale"] = static_cast<double>(c.jacobianStepScale);
+            o["pbikPelvisStiffness"] = static_cast<double>(c.pbikPelvisStiffness);
+            o["pbikComPullWeight"] = static_cast<double>(c.pbikComPullWeight);
+            o["pbikLockRoot"] = c.pbikLockRoot;
+            o["enabled"] = c.enabled;
+            chains.push_back(std::move(o));
         }
-        root["chains"] = JsValue(chains);
+        root["chains"] = std::move(chains);
 
         std::ofstream out(path, std::ios::out | std::ios::trunc);
         if (!out.is_open())
@@ -382,8 +371,7 @@ namespace RAnimation
             outError = fmt::format("cannot write '{}'", path);
             return false;
         }
-        JsWriteToStream(JsValue(root), out);
-        out << "\n";
+        out << root.dump(2) << "\n";
         return out.good();
     }
 

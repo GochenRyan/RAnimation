@@ -21,7 +21,6 @@
 #include <Behavior/BehaviorTreeAsset.h>
 #include <Collision/CollisionSystem.h>
 #include <Controls/CharacterController.h>
-#include <Editor/AnimGraph/EditorGraph.h>
 #include <IK/HandReach.h>
 #include <IK/IKInteractionSystem.h>
 #include <IK/IKMath.h>
@@ -35,6 +34,7 @@
 #include <Model/ModelAndInstanceData.h>
 #include <Model/ModelInstance.h>
 #include <Model/UsdModelLoader.h>
+#include <Platform/AssetVFS.h>
 #include <Tools/Camera.h>
 #include <Model/UsdSceneExporter.h>
 #include <TrsTexture/TwistBakeHelper.h>
@@ -636,10 +636,10 @@ namespace RAnimation
                         "Iter2 L2: FullBodyIKNode is CPU-only while IKChain/LookAt/Twist stay GPU-compatible");
             }
 
-            // 10f) Real 3D prop assets & contact_lab.level.usda PropConfig round-trip (Decisions 1A/2A/3A/4B + Iter3 GazeTarget + 3-archetype cups)
+            // 10f) Real 3D prop assets & contact_lab.level.json PropConfig round-trip (Decisions 1A/2A/3A/4B + Iter3 GazeTarget + 3-archetype cups)
             {
-                const std::string levelPath = std::string(ASSETS_SRC_DIR) + "/SkeletalAnimIK/level/contact_lab.level.usda";
-                if (std::filesystem::exists(levelPath))
+                const std::string levelPath = "level/contact_lab.level.json";
+                if (AssetVFS::Get().FileExists(levelPath))
                 {
                     ImportedScene imp;
                     const bool ok = ImportSceneFromUsd(levelPath, imp);
@@ -653,29 +653,29 @@ namespace RAnimation
                     {
                         if (!inst.prop) continue;
                         ++propCount;
-                        if (inst.prop->kind == "Cup") foundCup = std::filesystem::exists(inst.assetPath);
-                        if (inst.prop->kind == "Tumbler") foundTumbler = std::filesystem::exists(inst.assetPath);
-                        if (inst.prop->kind == "TeaBowl") foundTeaBowl = std::filesystem::exists(inst.assetPath);
+                        if (inst.prop->kind == "Cup") foundCup = AssetVFS::Get().FileExists(inst.assetPath);
+                        if (inst.prop->kind == "Tumbler") foundTumbler = AssetVFS::Get().FileExists(inst.assetPath);
+                        if (inst.prop->kind == "TeaBowl") foundTeaBowl = AssetVFS::Get().FileExists(inst.assetPath);
                         if (inst.prop->kind == "DoorLeaf")
                         {
-                            foundLeaf = std::filesystem::exists(inst.assetPath);
+                            foundLeaf = AssetVFS::Get().FileExists(inst.assetPath);
                             leafId = inst.entityId;
                         }
                         if (inst.prop->kind == "DoorLever")
                         {
-                            foundLever = std::filesystem::exists(inst.assetPath);
+                            foundLever = AssetVFS::Get().FileExists(inst.assetPath);
                             leverParent = inst.prop->parentEntity;
                         }
-                        if (inst.prop->kind == "CarryCase") foundCase = std::filesystem::exists(inst.assetPath);
-                        if (inst.prop->kind == "AmmoCrate") foundAmmo = std::filesystem::exists(inst.assetPath);
-                        if (inst.prop->kind == "WoodenCrate") foundWood = std::filesystem::exists(inst.assetPath);
-                        if (inst.prop->kind == "ToolBox") foundTool = std::filesystem::exists(inst.assetPath);
-                        if (inst.prop->kind == "GazeTarget") foundGaze = std::filesystem::exists(inst.assetPath);
+                        if (inst.prop->kind == "CarryCase") foundCase = AssetVFS::Get().FileExists(inst.assetPath);
+                        if (inst.prop->kind == "AmmoCrate") foundAmmo = AssetVFS::Get().FileExists(inst.assetPath);
+                        if (inst.prop->kind == "WoodenCrate") foundWood = AssetVFS::Get().FileExists(inst.assetPath);
+                        if (inst.prop->kind == "ToolBox") foundTool = AssetVFS::Get().FileExists(inst.assetPath);
+                        if (inst.prop->kind == "GazeTarget") foundGaze = AssetVFS::Get().FileExists(inst.assetPath);
                     }
                     t.Check(ok && propCount == 10 && foundCup && foundTumbler && foundTeaBowl &&
                                     foundLeaf && foundLever && foundCase && foundAmmo && foundWood && foundTool && foundGaze &&
                                     leafId != kInvalidEntityId && leverParent == leafId,
-                            "Iter3 Props: contact_lab.level.usda imports all 10 real prop USDAs (3 cups + Door + 4 boxes + GazeTarget)");
+                            "Iter3 Props: contact_lab.level.json imports all 10 real prop rmodels (3 cups + Door + 4 boxes + GazeTarget)");
                 }
             }
         }
@@ -4890,56 +4890,12 @@ namespace RAnimation
                                 t.Check(reg26Ok, msg26.empty() ? "Reg26 ReviewFixes(#1-#10): init failed" : msg26.c_str());
                             }
 
-                            // Reg27: AnimGraph & BehaviorTree AutoLayout overlap prevention (ual_character_ik + dense BT)
+                            // Reg27: AnimGraph load + BehaviorTree AutoLayout overlap prevention (mobile: no desktop EditorGraph)
                             {
                                 std::string agErr;
-                                const std::string ikGraphPath =
-                                        std::string(ASSETS_SRC_DIR) + "/SkeletalAnimIK/animgraph/ual_mannequin/ual_character_ik.animgraph.usda";
+                                const std::string ikGraphPath = "animgraph/ual_mannequin/ual_character_ik.animgraph.json";
                                 std::shared_ptr<AnimGraphAsset> ikAg = AnimGraphAsset::LoadFromFile(ikGraphPath, agErr);
                                 bool agLoaded = (ikAg != nullptr);
-                                bool agRawHadOverlap = false;
-                                bool agNoOverlapEst = false;
-                                bool agNoOverlapMeasured = false;
-                                bool agLeftToRight = true;
-                                if (agLoaded)
-                                {
-                                    EditorGraph eg;
-                                    eg.FromGraphDesc(ikAg->EditorDesc, ikAg->Layout);
-                                    agRawHadOverlap = eg.HasOverlaps();
-                                    eg.AutoLayout();
-                                    agNoOverlapEst = !eg.HasOverlaps();
-
-                                    // Simulate wide/tall measured ImGui node boxes (e.g. long clip names & DPI scaling)
-                                    std::map<int, glm::vec2> measured;
-                                    for (const EditorNode& n : eg.Nodes)
-                                    {
-                                        measured[n.Id] = glm::vec2(310.0f, 195.0f);
-                                    }
-                                    eg.AutoLayout(&measured);
-                                    agNoOverlapMeasured = !eg.HasOverlaps(&measured);
-                                    for (const EditorLink& l : eg.Links)
-                                    {
-                                        const EditorNode* from = eg.FindNode(l.FromNode);
-                                        const EditorNode* to = eg.FindNode(l.ToNode);
-                                        if (from != nullptr && to != nullptr && from->PosX >= to->PosX)
-                                        {
-                                            agLeftToRight = false;
-                                        }
-                                    }
-                                    // #4: Verify mid-spine short branch (RightArm -> RightArmLayer) sits compactly beside its consumer
-                                    const EditorNode* rightArmSlot = nullptr;
-                                    const EditorNode* rightArmLayer = nullptr;
-                                    for (const EditorNode& n : eg.Nodes)
-                                    {
-                                        if (n.Name == "RightArm") rightArmSlot = &n;
-                                        if (n.Name == "RightArmLayer") rightArmLayer = &n;
-                                    }
-                                    if (rightArmSlot == nullptr || rightArmLayer == nullptr ||
-                                        std::fabs(rightArmSlot->PosY - rightArmLayer->PosY) > 650.0f)
-                                    {
-                                        agLeftToRight = false;
-                                    }
-                                }
 
                                 // BehaviorTree dense overlapping tree -> AutoLayoutTree guarantees zero overlap & preserves order
                                 TreeDesc bt;
@@ -4971,12 +4927,9 @@ namespace RAnimation
                                                        (bt.Find(3)->editorPos.x < bt.Find(4)->editorPos.x);
 
                                 const std::string msg27 = fmt::format(
-                                        "Reg27 NodeEditorAutoLayout: agLoad={} rawOv={} estOk={} measOk={} ltr={} btRawOv={} btOk={} btOrd={}",
-                                        agLoaded, agRawHadOverlap, agNoOverlapEst, agNoOverlapMeasured, agLeftToRight,
-                                        btRawOverlap, btNoOverlap, btOrderOk);
-                                t.Check(agLoaded && agRawHadOverlap && agNoOverlapEst && agNoOverlapMeasured && agLeftToRight &&
-                                                btRawOverlap && btNoOverlap && btOrderOk,
-                                        msg27.c_str());
+                                        "Reg27 MobileAnimGraphAndBtAutoLayout: agLoad={} btRawOv={} btOk={} btOrd={}",
+                                        agLoaded, btRawOverlap, btNoOverlap, btOrderOk);
+                                t.Check(agLoaded && btRawOverlap && btNoOverlap && btOrderOk, msg27.c_str());
                             }
                         }
                     }

@@ -8,6 +8,7 @@
 #include <fmt/format.h>
 
 #include <Behavior/BehaviorTreeBrain.h>
+#include <Platform/AssetVFS.h>
 
 namespace RAnimation
 {
@@ -16,8 +17,7 @@ namespace RAnimation
         mRoot = std::filesystem::path(behaviorRoot).lexically_normal().generic_string();
         mGlobalSchema = BlackboardSchema{};
         const std::string globalPath = AbsolutePath(kGlobalSchemaRelPath);
-        std::error_code ec;
-        if (std::filesystem::exists(globalPath, ec))
+        if (AssetVFS::Get().FileExists(globalPath))
         {
             std::string error;
             if (!ReadBlackboardSchema(globalPath, mGlobalSchema, error))

@@ -1,0 +1,9 @@
+{
+  "macHost": "user@mac-mini.local",
+  "remoteDir": "~/RAnimationMobileBuild",
+  "bundleId": "com.ranimation.skeletalanimmobile",
+  "teamId": "",
+  "deviceId": "",
+  "moltenVkPath": "",
+  "fileServerPort": 18080
+}

@@ -43,6 +43,11 @@ namespace RAnimation
         // Optional static-geometry raycast hook for ThirdPerson Spring Arm collision pull-in.
         void SetCameraOcclusionQuery(CameraOcclusionFn fn) { mCameraOcclusion = std::move(fn); }
 
+        // Injects unified touch/gamepad camera input (merged with desktop RMB/keyboard in Prepare/Update camera).
+        void SetExternalCameraInput(const CameraInput& extInput) { mExternalCameraInput = extInput; }
+        // Requests a 1-pixel Pick-ID readback at physical framebuffer coordinates (touch short-tap).
+        void RequestPickPixel(uint32_t pixelX, uint32_t pixelY);
+
         // Renders one frame of the given scene. The Renderer holds no scene/editor state of its own;
         // the caller (Application) owns the scene data and the UI build.
         bool Draw(float deltaTime, ModelAndInstanceData& modInstData);
@@ -131,6 +136,7 @@ namespace RAnimation
 
         bool mFreeCameraUpdatedThisFrame = false;
         bool mThirdPersonInputAppliedThisFrame = false;
+        CameraInput mExternalCameraInput{};
         CameraOcclusionFn mCameraOcclusion;
 
         bool mCapturePending = false;

@@ -108,7 +108,7 @@ namespace RAnimation
     {
         const std::filesystem::path asset(assetUsdPath);
         std::string stem = asset.filename().generic_string();
-        for (const char* suffix : {".asset.usda", ".asset.usd", ".asset.usdc", ".usda", ".usd", ".usdc"})
+        for (const char* suffix : {".asset.usda", ".asset.usd", ".asset.usdc", ".rmodel", ".usda", ".usd", ".usdc"})
         {
             const std::string s = suffix;
             if (stem.size() > s.size() && stem.compare(stem.size() - s.size(), s.size(), s) == 0)

@@ -17,6 +17,7 @@
 #include <Model/Model.h>
 #include <Model/ModelAndInstanceData.h>
 #include <Model/ModelInstance.h>
+#include <Platform/AssetVFS.h>
 #include <StateMachine/StateMachineUsdIo.h>
 
 namespace RAnimation
@@ -766,7 +767,7 @@ namespace RAnimation
 
         const std::string path = (std::filesystem::path(assetsDir) / kDefinitionRelPath).generic_string();
         std::string error;
-        if (std::filesystem::exists(path))
+        if (AssetVFS::Get().FileExists(path))
         {
             shared->definition = StateMachineSerializer::DeserializeDefinition(path, shared->registry, shared->doc, error);
             if (shared->definition)

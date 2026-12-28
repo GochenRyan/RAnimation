@@ -108,7 +108,7 @@ namespace RAnimation
             utils::ShaderCodeStorage shaderCodeStorage;
             nri::ShaderDesc shaderStages[] = {
                     utils::LoadShader(deviceDesc.graphicsAPI,
-                                      SHADER_SRC_DIR "/SkeletalAnimIK/ghost_skinning.vs",
+                                      "shaders/ghost_skinning.vs",
                                       shaderCodeStorage),
                     utils::LoadShader(deviceDesc.graphicsAPI, fragmentShader, shaderCodeStorage),
             };
@@ -185,7 +185,7 @@ namespace RAnimation
 
         mRimPipeline = CreateGhostPipeline(context,
                                            mPipelineLayout,
-                                           SHADER_SRC_DIR "/SkeletalAnimIK/ghost_rim.fs",
+                                           "shaders/ghost_rim.fs",
                                            nri::FillMode::SOLID,
                                            nri::CullMode::BACK);
 
@@ -194,7 +194,7 @@ namespace RAnimation
         wireBias.slope = 1.0f;
         mWirePipeline = CreateGhostPipeline(context,
                                             mPipelineLayout,
-                                            SHADER_SRC_DIR "/SkeletalAnimIK/ghost_wire.fs",
+                                            "shaders/ghost_wire.fs",
                                             nri::FillMode::WIREFRAME,
                                             nri::CullMode::NONE,
                                             wireBias);

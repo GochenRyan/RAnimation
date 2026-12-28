@@ -1,7 +1,7 @@
 #pragma once
 #include <SDL3/SDL.h>
 #if defined(__APPLE__)
-#include <SDL3/SDL_metal.h>
+#    include <SDL3/SDL_metal.h>
 #endif
 
 #include <Platform/Window.h>
@@ -19,8 +19,12 @@ public:
 
     int GetWidth() const override;
     int GetHeight() const override;
-    bool ShouldClose() const override;
+    int GetPixelWidth() const override;
+    int GetPixelHeight() const override;
+    float GetDisplayScale() const override;
+    SafeAreaRect GetSafeArea() const override;
 
+    bool ShouldClose() const override;
     void SetShouldClose(bool value) override;
     void SetTitle(const char* title) override;
 

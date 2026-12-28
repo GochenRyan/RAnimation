@@ -1,11 +1,14 @@
-add_subdirectory(${CMAKE_SOURCE_DIR}/Packages/SDL)
-
 # ------------------------------------------------------------
-# Build type
+# Build type (must be set BEFORE add_subdirectory(Packages/SDL))
 # ------------------------------------------------------------
 
-set(SDL_SHARED ON  CACHE BOOL "Build SDL shared library" FORCE)
-set(SDL_STATIC OFF CACHE BOOL "Disable static SDL library" FORCE)
+if(IOS)
+    set(SDL_SHARED OFF CACHE BOOL "Build SDL shared library" FORCE)
+    set(SDL_STATIC ON  CACHE BOOL "Build SDL static library" FORCE)
+else()
+    set(SDL_SHARED ON  CACHE BOOL "Build SDL shared library" FORCE)
+    set(SDL_STATIC OFF CACHE BOOL "Disable static SDL library" FORCE)
+endif()
 
 # ------------------------------------------------------------
 # Core platform systems (required)
@@ -54,13 +57,14 @@ set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
 set(SDL_TESTS    OFF CACHE BOOL "" FORCE)
 set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
 
-# ------------------------------------------------------------
-# Linux desktop compatibility
-# ------------------------------------------------------------
+if(IOS)
+    set(SDL_X11         OFF CACHE BOOL "" FORCE)
+    set(SDL_WAYLAND     OFF CACHE BOOL "" FORCE)
+    set(SDL_DEPS_SHARED OFF CACHE BOOL "" FORCE)
+else()
+    set(SDL_X11         ON CACHE BOOL "" FORCE)
+    set(SDL_WAYLAND     ON CACHE BOOL "" FORCE)
+    set(SDL_DEPS_SHARED ON CACHE BOOL "" FORCE)
+endif()
 
-# support both window systems
-set(SDL_X11     ON CACHE BOOL "" FORCE)
-set(SDL_WAYLAND ON CACHE BOOL "" FORCE)
-
-# allow runtime loading of optional dependencies
-set(SDL_DEPS_SHARED ON CACHE BOOL "" FORCE)
+add_subdirectory(${CMAKE_SOURCE_DIR}/Packages/SDL)

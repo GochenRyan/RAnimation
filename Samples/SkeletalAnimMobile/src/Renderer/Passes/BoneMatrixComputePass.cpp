@@ -110,7 +110,7 @@ namespace RAnimation
         const nri::DeviceDesc& deviceDesc = context.NRI.GetDeviceDesc(context.device);
         utils::ShaderCodeStorage shaderCodeStorage;
         nri::ShaderDesc shader = utils::LoadShader(deviceDesc.graphicsAPI,
-                                                   SHADER_SRC_DIR "/SkeletalAnimIK/assimp_instance_matrix_mult.cs",
+                                                   "shaders/assimp_instance_matrix_mult.cs",
                                                    shaderCodeStorage);
 
         nri::ComputePipelineDesc pipelineDesc = {};

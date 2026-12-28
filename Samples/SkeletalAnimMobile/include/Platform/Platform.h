@@ -18,6 +18,8 @@ public:
     virtual void PumpEvents() = 0;
     virtual double GetTimeSeconds() const = 0;
 
+    virtual bool IsBackgrounded() const { return false; }
+
     virtual InputState& GetInputState() = 0;
     virtual const InputState& GetInputState() const = 0;
 };

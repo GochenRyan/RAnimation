@@ -115,10 +115,10 @@ namespace RAnimation
         utils::ShaderCodeStorage shaderCodeStorage;
         nri::ShaderDesc shaderStages[] = {
                 utils::LoadShader(deviceDesc.graphicsAPI,
-                                  SHADER_SRC_DIR "/SkeletalAnimIK/gizmo.vs",
+                                  "shaders/gizmo.vs",
                                   shaderCodeStorage),
                 utils::LoadShader(deviceDesc.graphicsAPI,
-                                  SHADER_SRC_DIR "/SkeletalAnimIK/gizmo.fs",
+                                  "shaders/gizmo.fs",
                                   shaderCodeStorage),
         };
 

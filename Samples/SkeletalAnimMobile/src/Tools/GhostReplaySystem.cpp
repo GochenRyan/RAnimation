@@ -10,81 +10,71 @@
 
 #include <fmt/format.h>
 #include <glm/gtc/matrix_transform.hpp>
-#include <pxr/base/js/json.h>
+#include <nlohmann/json.hpp>
 
 #include <Controls/CharacterController.h>
 #include <Model/Model.h>
 #include <Model/ModelInstance.h>
-
-PXR_NAMESPACE_USING_DIRECTIVE
+#include <Platform/AssetVFS.h>
 
 namespace RAnimation
 {
     namespace
     {
+        using Json = nlohmann::json;
+
         constexpr char kPosesMagic[4] = {'R', 'G', 'H', 'P'};
         constexpr uint32_t kPosesVersion = 1;
 
-        float ReadFloat(const JsObject& obj, const char* key, float fallback)
+        float ReadFloat(const Json& obj, const char* key, float fallback)
         {
             auto it = obj.find(key);
-            if (it == obj.end()) return fallback;
-            if (it->second.IsReal()) return static_cast<float>(it->second.GetReal());
-            if (it->second.IsInt()) return static_cast<float>(it->second.GetInt());
-            return fallback;
+            if (it == obj.end() || !it->is_number()) return fallback;
+            return it->get<float>();
         }
 
-        int ReadInt(const JsObject& obj, const char* key, int fallback)
+        int ReadInt(const Json& obj, const char* key, int fallback)
         {
             auto it = obj.find(key);
-            if (it == obj.end()) return fallback;
-            if (it->second.IsInt()) return static_cast<int>(it->second.GetInt());
-            if (it->second.IsReal()) return static_cast<int>(it->second.GetReal());
-            return fallback;
+            if (it == obj.end() || !it->is_number()) return fallback;
+            return it->get<int>();
         }
 
-        uint64_t ReadUInt64(const JsObject& obj, const char* key, uint64_t fallback)
+        uint64_t ReadUInt64(const Json& obj, const char* key, uint64_t fallback)
         {
             auto it = obj.find(key);
-            if (it == obj.end()) return fallback;
-            if (it->second.IsUInt64()) return it->second.GetUInt64();
-            if (it->second.IsInt()) return static_cast<uint64_t>(std::max<int64_t>(0, it->second.GetInt64()));
-            if (it->second.IsReal()) return static_cast<uint64_t>(std::max(0.0, it->second.GetReal()));
-            return fallback;
+            if (it == obj.end() || !it->is_number()) return fallback;
+            if (it->is_number_unsigned()) return it->get<uint64_t>();
+            if (it->is_number_integer()) return static_cast<uint64_t>(std::max<int64_t>(0, it->get<int64_t>()));
+            return static_cast<uint64_t>(std::max(0.0, it->get<double>()));
         }
 
-        bool ReadBool(const JsObject& obj, const char* key, bool fallback)
+        bool ReadBool(const Json& obj, const char* key, bool fallback)
         {
             auto it = obj.find(key);
-            return it != obj.end() && it->second.IsBool() ? it->second.GetBool() : fallback;
+            return it != obj.end() && it->is_boolean() ? it->get<bool>() : fallback;
         }
 
-        std::string ReadString(const JsObject& obj, const char* key, const std::string& fallback = "")
+        std::string ReadString(const Json& obj, const char* key, const std::string& fallback = "")
         {
             auto it = obj.find(key);
-            return it != obj.end() && it->second.IsString() ? it->second.GetString() : fallback;
+            return it != obj.end() && it->is_string() ? it->get<std::string>() : fallback;
         }
 
-        glm::vec3 ReadVec3(const JsObject& obj, const char* key, const glm::vec3& fallback)
+        glm::vec3 ReadVec3(const Json& obj, const char* key, const glm::vec3& fallback)
         {
             auto it = obj.find(key);
-            if (it == obj.end() || !it->second.IsArray()) return fallback;
-            const JsArray& arr = it->second.GetJsArray();
-            if (arr.size() < 3) return fallback;
+            if (it == obj.end() || !it->is_array() || it->size() < 3) return fallback;
             auto at = [&](size_t i) -> float
             {
-                if (arr[i].IsReal()) return static_cast<float>(arr[i].GetReal());
-                if (arr[i].IsInt()) return static_cast<float>(arr[i].GetInt());
-                return fallback[static_cast<int>(i)];
+                return (*it)[i].is_number() ? (*it)[i].get<float>() : fallback[static_cast<int>(i)];
             };
             return glm::vec3(at(0), at(1), at(2));
         }
 
-        JsArray MakeVec3(const glm::vec3& v)
+        Json MakeVec3(const glm::vec3& v)
         {
-            return JsArray{JsValue(static_cast<double>(v.x)),
-                           JsValue(static_cast<double>(v.y)),
-                           JsValue(static_cast<double>(v.z))};
+            return Json::array({static_cast<double>(v.x), static_cast<double>(v.y), static_cast<double>(v.z)});
         }
 
         const char* CommandKindToString(ReplayCommandKind kind)
@@ -1152,31 +1142,31 @@ namespace RAnimation
             return false;
         }
 
-        JsObject root;
-        root["version"] = JsValue(clip.version);
-        root["name"] = JsValue(clip.name);
-        root["scene"] = JsValue(clip.scenePath);
-        root["entityId"] = JsValue(static_cast<uint64_t>(clip.entityId));
-        root["fixedDt"] = JsValue(static_cast<double>(clip.fixedDt));
+        Json root = Json::object();
+        root["version"] = clip.version;
+        root["name"] = clip.name;
+        root["scene"] = clip.scenePath;
+        root["entityId"] = static_cast<uint64_t>(clip.entityId);
+        root["fixedDt"] = static_cast<double>(clip.fixedDt);
         const int total = clip.totalFrames > 0 ? clip.totalFrames : static_cast<int>(clip.frames.size());
-        root["totalFrames"] = JsValue(total);
+        root["totalFrames"] = total;
 
         if (clip.startState.hasStartState)
         {
-            JsObject ss;
-            ss["position"] = JsValue(MakeVec3(clip.startState.position));
-            ss["yawDeg"] = JsValue(static_cast<double>(clip.startState.yawDeg));
-            ss["grounded"] = JsValue(clip.startState.grounded);
-            ss["speed"] = JsValue(static_cast<double>(clip.startState.speed));
-            ss["verticalVelocity"] = JsValue(static_cast<double>(clip.startState.verticalVelocity));
-            ss["crouch"] = JsValue(clip.startState.crouch);
-            ss["weaponArmed"] = JsValue(clip.startState.weaponArmed);
-            ss["gazeOrbitPhaseSec"] = JsValue(static_cast<double>(clip.startState.gazeOrbitPhaseSec));
-            root["startState"] = JsValue(std::move(ss));
+            Json ss = Json::object();
+            ss["position"] = MakeVec3(clip.startState.position);
+            ss["yawDeg"] = static_cast<double>(clip.startState.yawDeg);
+            ss["grounded"] = clip.startState.grounded;
+            ss["speed"] = static_cast<double>(clip.startState.speed);
+            ss["verticalVelocity"] = static_cast<double>(clip.startState.verticalVelocity);
+            ss["crouch"] = clip.startState.crouch;
+            ss["weaponArmed"] = clip.startState.weaponArmed;
+            ss["gazeOrbitPhaseSec"] = static_cast<double>(clip.startState.gazeOrbitPhaseSec);
+            root["startState"] = std::move(ss);
         }
 
         // Run-length encode contiguous equal input frames.
-        JsArray inputsArr;
+        Json inputsArr = Json::array();
         size_t i = 0;
         while (i < clip.frames.size())
         {
@@ -1186,64 +1176,64 @@ namespace RAnimation
                 ++j;
             }
             const ReplayInputFrame& rf = clip.frames[i];
-            JsObject span;
-            span["startFrame"] = JsValue(static_cast<int>(i));
-            span["endFrame"] = JsValue(static_cast<int>(j));
-            span["moveX"] = JsValue(static_cast<double>(rf.input.moveX));
-            span["moveY"] = JsValue(static_cast<double>(rf.input.moveY));
-            span["rawMoveX"] = JsValue(static_cast<double>(rf.rawMove.x));
-            span["rawMoveY"] = JsValue(static_cast<double>(rf.rawMove.y));
-            span["turn"] = JsValue(static_cast<double>(rf.input.turn));
-            span["run"] = JsValue(rf.input.run);
-            span["sprint"] = JsValue(rf.input.sprint);
-            span["crouch"] = JsValue(rf.input.crouch);
-            span["aim"] = JsValue(rf.input.aim);
-            span["aimPitch"] = JsValue(static_cast<double>(rf.input.aimPitch));
-            span["hasTargetYaw"] = JsValue(rf.input.hasTargetYaw);
-            span["targetYawDeg"] = JsValue(static_cast<double>(rf.input.targetYawDeg));
-            span["targetYawRateDeg"] = JsValue(static_cast<double>(rf.input.targetYawRateDeg));
-            inputsArr.push_back(JsValue(std::move(span)));
+            Json span = Json::object();
+            span["startFrame"] = static_cast<int>(i);
+            span["endFrame"] = static_cast<int>(j);
+            span["moveX"] = static_cast<double>(rf.input.moveX);
+            span["moveY"] = static_cast<double>(rf.input.moveY);
+            span["rawMoveX"] = static_cast<double>(rf.rawMove.x);
+            span["rawMoveY"] = static_cast<double>(rf.rawMove.y);
+            span["turn"] = static_cast<double>(rf.input.turn);
+            span["run"] = rf.input.run;
+            span["sprint"] = rf.input.sprint;
+            span["crouch"] = rf.input.crouch;
+            span["aim"] = rf.input.aim;
+            span["aimPitch"] = static_cast<double>(rf.input.aimPitch);
+            span["hasTargetYaw"] = rf.input.hasTargetYaw;
+            span["targetYawDeg"] = static_cast<double>(rf.input.targetYawDeg);
+            span["targetYawRateDeg"] = static_cast<double>(rf.input.targetYawRateDeg);
+            inputsArr.push_back(std::move(span));
             i = j + 1;
         }
-        root["inputs"] = JsValue(std::move(inputsArr));
+        root["inputs"] = std::move(inputsArr);
 
-        JsArray cmdsArr;
+        Json cmdsArr = Json::array();
         for (const ReplayCommandEvent& ev : clip.commands)
         {
-            JsObject co;
-            co["frame"] = JsValue(ev.frame);
-            co["type"] = JsValue(std::string(CommandKindToString(ev.type)));
+            Json co = Json::object();
+            co["frame"] = ev.frame;
+            co["type"] = std::string(CommandKindToString(ev.type));
             if (!ev.montage.empty())
             {
-                co["montage"] = JsValue(ev.montage);
+                co["montage"] = ev.montage;
             }
-            cmdsArr.push_back(JsValue(std::move(co)));
+            cmdsArr.push_back(std::move(co));
         }
-        root["commands"] = JsValue(std::move(cmdsArr));
+        root["commands"] = std::move(cmdsArr);
 
         if (!clip.cameras.empty())
         {
-            JsArray camsArr;
+            Json camsArr = Json::array();
             for (const ReplayCameraPreset& cam : clip.cameras)
             {
-                JsObject co;
-                co["name"] = JsValue(cam.name);
-                co["position"] = JsValue(MakeVec3(cam.position));
-                co["yawDeg"] = JsValue(static_cast<double>(cam.yawDeg));
-                co["pitchDeg"] = JsValue(static_cast<double>(cam.pitchDeg));
-                co["fov"] = JsValue(static_cast<double>(cam.fov));
-                co["frame"] = JsValue(cam.frame);
-                camsArr.push_back(JsValue(std::move(co)));
+                Json co = Json::object();
+                co["name"] = cam.name;
+                co["position"] = MakeVec3(cam.position);
+                co["yawDeg"] = static_cast<double>(cam.yawDeg);
+                co["pitchDeg"] = static_cast<double>(cam.pitchDeg);
+                co["fov"] = static_cast<double>(cam.fov);
+                co["frame"] = cam.frame;
+                camsArr.push_back(std::move(co));
             }
-            root["cameras"] = JsValue(std::move(camsArr));
+            root["cameras"] = std::move(camsArr);
         }
 
-        JsObject asrt;
-        asrt["maxPosJumpCm"] = JsValue(static_cast<double>(clip.assertions.maxPosJumpCm));
-        asrt["maxRotJumpDeg"] = JsValue(static_cast<double>(clip.assertions.maxRotJumpDeg));
-        asrt["maxAbPosDiffCm"] = JsValue(static_cast<double>(clip.assertions.maxAbPosDiffCm));
-        asrt["maxAbRotDiffDeg"] = JsValue(static_cast<double>(clip.assertions.maxAbRotDiffDeg));
-        root["assertions"] = JsValue(std::move(asrt));
+        Json asrt = Json::object();
+        asrt["maxPosJumpCm"] = static_cast<double>(clip.assertions.maxPosJumpCm);
+        asrt["maxRotJumpDeg"] = static_cast<double>(clip.assertions.maxRotJumpDeg);
+        asrt["maxAbPosDiffCm"] = static_cast<double>(clip.assertions.maxAbPosDiffCm);
+        asrt["maxAbRotDiffDeg"] = static_cast<double>(clip.assertions.maxAbRotDiffDeg);
+        root["assertions"] = std::move(asrt);
 
         std::ofstream os(path, std::ios::binary);
         if (!os)
@@ -1251,8 +1241,7 @@ namespace RAnimation
             outError = fmt::format("cannot open '{}' for writing", path);
             return false;
         }
-        JsWriteToStream(JsValue(std::move(root)), os);
-        os << "\n";
+        os << root.dump(2) << "\n";
         if (!os.good())
         {
             outError = fmt::format("write error on '{}'", path);
@@ -1263,25 +1252,28 @@ namespace RAnimation
 
     bool GhostReplaySystem::LoadReplayJson(const std::string& path, ReplayClip& outClip, std::string& outError)
     {
-        std::ifstream is(path, std::ios::binary);
-        if (!is)
+        std::string text;
+        if (!AssetVFS::Get().ReadFileText(path, text, outError))
         {
-            outError = fmt::format("cannot open '{}'", path);
+            outError = fmt::format("cannot open '{}' ({})", path, outError);
             return false;
         }
-        JsParseError parseErr{};
-        const JsValue val = JsParseStream(is, &parseErr);
-        if (val.IsNull() || !val.IsObject())
+        Json root;
+        try
         {
-            outError = fmt::format("JSON parse error in '{}' (line {}, col {}): {}",
-                                   path,
-                                   parseErr.line,
-                                   parseErr.column,
-                                   parseErr.reason);
+            root = Json::parse(text);
+        }
+        catch (const std::exception& e)
+        {
+            outError = fmt::format("JSON parse error in '{}': {}", path, e.what());
+            return false;
+        }
+        if (!root.is_object())
+        {
+            outError = fmt::format("JSON root in '{}' is not an object", path);
             return false;
         }
 
-        const JsObject& root = val.GetJsObject();
         ReplayClip clip{};
         clip.version = ReadInt(root, "version", 1);
         clip.name = ReadString(root, "name", std::filesystem::path(path).stem().string());
@@ -1290,9 +1282,9 @@ namespace RAnimation
         clip.fixedDt = std::max(1.0f / 240.0f, ReadFloat(root, "fixedDt", 1.0f / 60.0f));
         clip.totalFrames = std::max(0, ReadInt(root, "totalFrames", 0));
 
-        if (auto it = root.find("startState"); it != root.end() && it->second.IsObject())
+        if (auto it = root.find("startState"); it != root.end() && it->is_object())
         {
-            const JsObject& ss = it->second.GetJsObject();
+            const Json& ss = *it;
             clip.startState.hasStartState = true;
             clip.startState.position = ReadVec3(ss, "position", glm::vec3(0.0f));
             clip.startState.yawDeg = ReadFloat(ss, "yawDeg", 0.0f);
@@ -1305,13 +1297,11 @@ namespace RAnimation
         }
 
         int maxEndFrame = -1;
-        if (auto it = root.find("inputs"); it != root.end() && it->second.IsArray())
+        if (auto it = root.find("inputs"); it != root.end() && it->is_array())
         {
-            const JsArray& arr = it->second.GetJsArray();
-            for (const JsValue& elem : arr)
+            for (const Json& span : *it)
             {
-                if (!elem.IsObject()) continue;
-                const JsObject& span = elem.GetJsObject();
+                if (!span.is_object()) continue;
                 const int sf = std::max(0, ReadInt(span, "startFrame", 0));
                 const int ef = std::max(sf, ReadInt(span, "endFrame", sf));
                 maxEndFrame = std::max(maxEndFrame, ef);
@@ -1349,12 +1339,11 @@ namespace RAnimation
             clip.frames.resize(static_cast<size_t>(clip.totalFrames));
         }
 
-        if (auto it = root.find("commands"); it != root.end() && it->second.IsArray())
+        if (auto it = root.find("commands"); it != root.end() && it->is_array())
         {
-            for (const JsValue& elem : it->second.GetJsArray())
+            for (const Json& co : *it)
             {
-                if (!elem.IsObject()) continue;
-                const JsObject& co = elem.GetJsObject();
+                if (!co.is_object()) continue;
                 ReplayCommandKind kind = ReplayCommandKind::Jump;
                 if (!StringToCommandKind(ReadString(co, "type", ""), kind))
                 {
@@ -1368,12 +1357,11 @@ namespace RAnimation
             }
         }
 
-        if (auto it = root.find("cameras"); it != root.end() && it->second.IsArray())
+        if (auto it = root.find("cameras"); it != root.end() && it->is_array())
         {
-            for (const JsValue& elem : it->second.GetJsArray())
+            for (const Json& co : *it)
             {
-                if (!elem.IsObject()) continue;
-                const JsObject& co = elem.GetJsObject();
+                if (!co.is_object()) continue;
                 ReplayCameraPreset cam{};
                 cam.name = ReadString(co, "name", "cam");
                 cam.position = ReadVec3(co, "position", glm::vec3(0.0f, 1.8f, 4.0f));
@@ -1385,9 +1373,9 @@ namespace RAnimation
             }
         }
 
-        if (auto it = root.find("assertions"); it != root.end() && it->second.IsObject())
+        if (auto it = root.find("assertions"); it != root.end() && it->is_object())
         {
-            const JsObject& asrt = it->second.GetJsObject();
+            const Json& asrt = *it;
             clip.assertions.maxPosJumpCm = ReadFloat(asrt, "maxPosJumpCm", -1.0f);
             clip.assertions.maxRotJumpDeg = ReadFloat(asrt, "maxRotJumpDeg", -1.0f);
             clip.assertions.maxAbPosDiffCm = ReadFloat(asrt, "maxAbPosDiffCm", -1.0f);
@@ -1583,52 +1571,47 @@ namespace RAnimation
             return false;
         }
 
-        JsObject root;
-        root["replayName"] = JsValue(report.replayName);
-        root["framesSimulated"] = JsValue(report.framesSimulated);
-        root["fixedDt"] = JsValue(static_cast<double>(report.fixedDt));
-        root["boneCount"] = JsValue(report.boneCount);
+        Json root = Json::object();
+        root["replayName"] = report.replayName;
+        root["framesSimulated"] = report.framesSimulated;
+        root["fixedDt"] = static_cast<double>(report.fixedDt);
+        root["boneCount"] = report.boneCount;
 
-        JsObject metrics;
-        metrics["maxBonePosJumpCm"] = JsValue(static_cast<double>(report.maxBonePosJumpCm));
-        metrics["maxBonePosJumpBone"] = JsValue(report.maxBonePosJumpBone);
-        metrics["maxBonePosJumpFrame"] = JsValue(report.maxBonePosJumpFrame);
-        metrics["maxBoneRotJumpDeg"] = JsValue(static_cast<double>(report.maxBoneRotJumpDeg));
-        metrics["maxBoneRotJumpBone"] = JsValue(report.maxBoneRotJumpBone);
-        metrics["maxBoneRotJumpFrame"] = JsValue(report.maxBoneRotJumpFrame);
-        metrics["maxRootPosJumpCm"] = JsValue(static_cast<double>(report.maxRootPosJumpCm));
-        metrics["rootTravelMeters"] = JsValue(static_cast<double>(report.rootTravelMeters));
-        root["metrics"] = JsValue(std::move(metrics));
+        Json metrics = Json::object();
+        metrics["maxBonePosJumpCm"] = static_cast<double>(report.maxBonePosJumpCm);
+        metrics["maxBonePosJumpBone"] = report.maxBonePosJumpBone;
+        metrics["maxBonePosJumpFrame"] = report.maxBonePosJumpFrame;
+        metrics["maxBoneRotJumpDeg"] = static_cast<double>(report.maxBoneRotJumpDeg);
+        metrics["maxBoneRotJumpBone"] = report.maxBoneRotJumpBone;
+        metrics["maxBoneRotJumpFrame"] = report.maxBoneRotJumpFrame;
+        metrics["maxRootPosJumpCm"] = static_cast<double>(report.maxRootPosJumpCm);
+        metrics["rootTravelMeters"] = static_cast<double>(report.rootTravelMeters);
+        root["metrics"] = std::move(metrics);
 
-        JsObject ab;
-        ab["enabled"] = JsValue(report.abEnabled);
-        ab["comparedFrames"] = JsValue(report.abComparedFrames);
-        ab["maxPosDiffCm"] = JsValue(static_cast<double>(report.abMaxPosDiffCm));
-        ab["maxPosDiffBone"] = JsValue(report.abMaxPosDiffBone);
-        ab["maxPosDiffFrame"] = JsValue(report.abMaxPosDiffFrame);
-        ab["meanPosDiffCm"] = JsValue(static_cast<double>(report.abMeanPosDiffCm));
-        ab["maxRotDiffDeg"] = JsValue(static_cast<double>(report.abMaxRotDiffDeg));
-        ab["maxRotDiffBone"] = JsValue(report.abMaxRotDiffBone);
-        ab["maxRotDiffFrame"] = JsValue(report.abMaxRotDiffFrame);
-        root["abComparison"] = JsValue(std::move(ab));
+        Json ab = Json::object();
+        ab["enabled"] = report.abEnabled;
+        ab["comparedFrames"] = report.abComparedFrames;
+        ab["maxPosDiffCm"] = static_cast<double>(report.abMaxPosDiffCm);
+        ab["maxPosDiffBone"] = report.abMaxPosDiffBone;
+        ab["maxPosDiffFrame"] = report.abMaxPosDiffFrame;
+        ab["meanPosDiffCm"] = static_cast<double>(report.abMeanPosDiffCm);
+        ab["maxRotDiffDeg"] = static_cast<double>(report.abMaxRotDiffDeg);
+        ab["maxRotDiffBone"] = report.abMaxRotDiffBone;
+        ab["maxRotDiffFrame"] = report.abMaxRotDiffFrame;
+        root["abComparison"] = std::move(ab);
 
-        JsArray trans;
+        Json trans = Json::array();
         for (const auto& [fr, st] : report.stateTransitions)
         {
-            JsObject o;
-            o["frame"] = JsValue(fr);
-            o["state"] = JsValue(st);
-            trans.push_back(JsValue(std::move(o)));
+            Json o = Json::object();
+            o["frame"] = fr;
+            o["state"] = st;
+            trans.push_back(std::move(o));
         }
-        root["stateTransitions"] = JsValue(std::move(trans));
+        root["stateTransitions"] = std::move(trans);
 
-        root["assertionsPassed"] = JsValue(report.assertionsPassed);
-        JsArray fails;
-        for (const std::string& f : report.failedAssertions)
-        {
-            fails.push_back(JsValue(f));
-        }
-        root["failedAssertions"] = JsValue(std::move(fails));
+        root["assertionsPassed"] = report.assertionsPassed;
+        root["failedAssertions"] = report.failedAssertions;
 
         std::ofstream os(path, std::ios::binary);
         if (!os)
@@ -1636,8 +1619,7 @@ namespace RAnimation
             outError = fmt::format("cannot open '{}' for writing", path);
             return false;
         }
-        JsWriteToStream(JsValue(std::move(root)), os);
-        os << "\n";
+        os << root.dump(2) << "\n";
         return os.good();
     }
 
@@ -1670,6 +1652,15 @@ namespace RAnimation
                 pattern.string(),
                 outMp4Path);
 
+#if defined(__APPLE__)
+#    include <TargetConditionals.h>
+#endif
+#if defined(__APPLE__) && TARGET_OS_IOS
+        (void)cmd;
+        (void)safeFps;
+        outMessage = "MP4 ffmpeg encoding is unavailable on iOS; use Upload Replay to PC.";
+        return false;
+#else
         const int rc = std::system(cmd.c_str());
         if (rc != 0)
         {
@@ -1678,5 +1669,6 @@ namespace RAnimation
         }
         outMessage = fmt::format("Encoded MP4: '{}' ({} fps)", outMp4Path, safeFps);
         return true;
+#endif
     }
 } // namespace RAnimation

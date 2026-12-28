@@ -7,7 +7,6 @@
 #include <vector>
 
 #include <glm/glm.hpp>
-#include <ml.h>
 
 #include <Model/MeshData.h>
 #include <Tools/Camera.h>
@@ -107,7 +106,7 @@ namespace RAnimation
 
     struct RRenderData
     {
-        uint2 rdOutputResolution = {1920, 1080};
+        glm::uvec2 rdOutputResolution = {1920, 1080};
 
         unsigned int rdTriangleCount = 0;
         unsigned int rdMatricesSize = 0;

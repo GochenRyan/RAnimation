@@ -88,7 +88,7 @@ namespace RAnimation
         layoutDesc.descriptorSets = setDescs;
         layoutDesc.shaderStages = nri::StageBits::VERTEX_SHADER | nri::StageBits::FRAGMENT_SHADER;
 
-        // Owns the shared material pipeline layout â€” exposed on RRenderData for sibling passes
+        // Owns the shared material pipeline layout â€?exposed on RRenderData for sibling passes
         // (SkinnedMeshDrawPass) and material descriptor set allocation (NRITexture).
         NRI_ABORT_ON_FAILURE(context.NRI.CreatePipelineLayout(context.device,
                                                               layoutDesc,
@@ -172,10 +172,10 @@ namespace RAnimation
         utils::ShaderCodeStorage shaderCodeStorage;
         nri::ShaderDesc shaderStages[] = {
                 utils::LoadShader(deviceDesc.graphicsAPI,
-                                  SHADER_SRC_DIR "/SkeletalAnimIK/assimp.vs",
+                                  "shaders/assimp.vs",
                                   shaderCodeStorage),
                 utils::LoadShader(deviceDesc.graphicsAPI,
-                                  SHADER_SRC_DIR "/SkeletalAnimIK/assimp.fs",
+                                  "shaders/assimp.fs",
                                   shaderCodeStorage),
         };
 
@@ -194,8 +194,8 @@ namespace RAnimation
         // Companion wireframe pipelines (pure wireframe + reversed-Z depth-biased overlay)
         utils::ShaderCodeStorage wireShaderStorage;
         nri::ShaderDesc wireStages[] = {
-                utils::LoadShader(deviceDesc.graphicsAPI, SHADER_SRC_DIR "/SkeletalAnimIK/assimp.vs", wireShaderStorage),
-                utils::LoadShader(deviceDesc.graphicsAPI, SHADER_SRC_DIR "/SkeletalAnimIK/wireframe_static.fs", wireShaderStorage),
+                utils::LoadShader(deviceDesc.graphicsAPI, "shaders/assimp.vs", wireShaderStorage),
+                utils::LoadShader(deviceDesc.graphicsAPI, "shaders/wireframe_static.fs", wireShaderStorage),
         };
         graphicsPipelineDesc.shaders = wireStages;
         graphicsPipelineDesc.shaderNum = helper::GetCountOf(wireStages);

@@ -5,9 +5,11 @@
 #include <fmt/format.h>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <IK/IKRigAsset.h>
 #include <Model/Model.h>
 #include <Model/TrsSource.h>
 #include <Model/UsdModelLoader.h>
+#include <Platform/AssetVFS.h>
 #include <TrsTexture/TrsTextureFile.h>
 #include <TrsTexture/TwistBakeHelper.h>
 
@@ -17,7 +19,12 @@ void Model::loadTrsTextureCpu(const UsdLoadedModel& loaded, const std::string& a
 {
     mTrsTexReady = false;
     mTrsTexCpu.Reset();
-    mTrsTexPath = TrsTexturePathForAsset(assetPath);
+    const std::string logicalTrsPath = TrsTexturePathForAsset(AssetVFS::NormalizeLogicalPath(assetPath));
+    mTrsTexPath = AssetVFS::Get().ResolveReadablePath(logicalTrsPath);
+    if (mTrsTexPath.empty())
+    {
+        mTrsTexPath = TrsTexturePathForAsset(assetPath);
+    }
 
     if (mAnimClips.empty())
     {
@@ -43,7 +50,13 @@ void Model::loadTrsTextureCpu(const UsdLoadedModel& loaded, const std::string& a
     {
         nodeIndexByName[loaded.nodes[i].name] = static_cast<int32_t>(i);
     }
-    const auto twistDrivers = LoadTwistDriversFromIkJson(IkConfigPathForAsset(assetPath), nodeIndexByName);
+    const std::string ikLogical = IKRigAsset::DefaultPathForModel(AssetVFS::NormalizeLogicalPath(assetPath));
+    std::string ikResolved = AssetVFS::Get().ResolveReadablePath(ikLogical);
+    if (ikResolved.empty())
+    {
+        ikResolved = IkConfigPathForAsset(assetPath);
+    }
+    const auto twistDrivers = LoadTwistDriversFromIkJson(ikResolved, nodeIndexByName);
     const uint64_t expected = FoldTwistDriversIntoFingerprint(
             ComputeTrsSourceFingerprint(view, header.Version, header.Layout, header.SampleRate),
             twistDrivers);

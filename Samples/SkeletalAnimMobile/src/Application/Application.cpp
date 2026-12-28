@@ -4,14 +4,19 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
+#include <filesystem>
+#include <thread>
 
 #include <fmt/base.h>
 #include <fmt/color.h>
+#include <fmt/format.h>
 #include <imgui.h>
 
 #include <AnimGraph/AnimGraphAsset.h>
 #include <Model/UsdSceneExporter.h>
+#include <Platform/AssetVFS.h>
 
 using namespace RAnimation;
 
@@ -22,6 +27,11 @@ bool Application::init(unsigned int width, unsigned int height, std::string titl
     {
         return false;
     }
+
+    // Attempt quick non-blocking manifest probe against PC File Server (silently falls back to offline bundle).
+    std::string syncMsg;
+    AssetVFS::Get().SyncRemoteManifest(500, &syncMsg);
+    fmt::print("AssetVFS startup: {}\n", syncMsg);
 
     mBaseTitle = title;
 
@@ -46,8 +56,11 @@ bool Application::init(unsigned int width, unsigned int height, std::string titl
         sdlWindow = sdlPlatformWindow->GetSDLHandle();
     }
 
+    const unsigned int initPxW = static_cast<unsigned int>(std::max(1, window->GetPixelWidth()));
+    const unsigned int initPxH = static_cast<unsigned int>(std::max(1, window->GetPixelHeight()));
+
     mRenderer = std::make_unique<Renderer>(&nativeWindowHandle, sdlWindow);
-    if (!mRenderer->Init(width, height))
+    if (!mRenderer->Init(initPxW, initPxH))
     {
         return false;
     }
@@ -57,15 +70,12 @@ bool Application::init(unsigned int width, unsigned int height, std::string titl
         return false;
     }
 
-    // The SceneEditor performs structural edits but owns no GPU code; route its GPU needs to the
-    // Renderer's services. This is the only seam where the editor and renderer meet.
     Renderer* renderer = mRenderer.get();
     mSceneEditor.SetGpuHooks(
             [renderer](const std::string& fileName) { return renderer->LoadModel(fileName); },
             [renderer](const std::shared_ptr<Model>& model) { renderer->ReleaseModel(model); },
             [renderer](const glm::vec3& point) { renderer->FocusCameraOnPoint(point); });
 
-    // Wire Jolt static-geometry raycast into Renderer for ThirdPerson Spring Arm collision pull-in.
     mRenderer->SetCameraOcclusionQuery([this](const glm::vec3& from, const glm::vec3& to, float& outFraction) -> bool
     {
         if (!mCollisionSystem.IsInitialized() || !mCollisionSystem.GetSettings().enabled)
@@ -81,10 +91,14 @@ bool Application::init(unsigned int width, unsigned int height, std::string titl
         return false;
     });
 
-    // The character state machine is optional: a missing definition / graph only disables the agents.
-    // This sample's definition (with CancelAction) lives under Assets/SkeletalAnimIK/statemachine.
+    std::string colErr;
+    if (!mCollisionSystem.Init(1024, CollisionThreadingPolicy{}, colErr))
+    {
+        fmt::print(stderr, fg(fmt::color::yellow), "CollisionSystem disabled: {}\n", colErr);
+    }
+
     std::string controllerError;
-    if (!mCharacterSystem.Init(ASSETS_SRC_DIR "/SkeletalAnimIK", controllerError))
+    if (!mCharacterSystem.Init("", controllerError))
     {
         fmt::print(stderr, fg(fmt::color::yellow), "CharacterSystem disabled: {}\n", controllerError);
     }
@@ -92,6 +106,7 @@ bool Application::init(unsigned int width, unsigned int height, std::string titl
     mUserInterface.SetCollisionSystem(&mCollisionSystem);
     mUserInterface.SetIKSystem(&mIKSystem);
     mUserInterface.SetIKInteractionSystem(&mIKInteractionSystem);
+
     {
         GhostReplayHooks ghostHooks{};
         ghostHooks.startRecording = [this](const std::string& name, std::string& status)
@@ -117,19 +132,246 @@ bool Application::init(unsigned int width, unsigned int height, std::string titl
                 mRenderer->RequestFrameCapture(pngPath, false);
             }
         };
-        ghostHooks.exportVideo = [this](const std::string& mp4Path, std::string& status)
+        ghostHooks.exportVideo = [](const std::string&, std::string& status)
         {
-            return startUiVideoExport(mp4Path, status);
+            status = "MP4 export is desktop-only; use Upload Replay to PC";
+            return false;
         };
-        ghostHooks.isExportingVideo = [this]()
+        ghostHooks.isExportingVideo = []() { return false; };
+        ghostHooks.uploadLatestReplayToPc = [this](std::string& status)
         {
-            return mUiVideoExport.active;
+            return UploadLatestReplayToPc(status);
         };
         mUserInterface.SetGhostReplaySystem(&mGhostReplay, std::move(ghostHooks));
     }
-    initBehavior();
 
+    {
+        MobileUiHooks mobileHooks{};
+        mobileHooks.loadLevel = [this](const std::string& levelPath, std::string& status)
+        {
+            return LoadLevelByLogicalPath(levelPath, status);
+        };
+        mobileHooks.syncAndReloadRemote = [this](std::string& status)
+        {
+            return SyncRemoteAndReload(status);
+        };
+        mobileHooks.setResolutionScale = [this](float scale)
+        {
+            mResolutionScale = std::clamp(scale, 0.5f, 1.0f);
+        };
+        mobileHooks.setTargetFps = [this](int fps)
+        {
+            mTargetFps = (fps >= 100) ? 120 : 60;
+        };
+        mobileHooks.spawnCrowd = [this](int count)
+        {
+            SpawnCrowdNpcs(count);
+        };
+        mobileHooks.getCurrentLevelName = [this]() -> std::string
+        {
+            if (mCurrentScenePath.empty()) return "Empty";
+            std::string name = std::filesystem::path(mCurrentScenePath).stem().generic_string();
+            if (name.size() > 6 && name.compare(name.size() - 6, 6, ".level") == 0)
+            {
+                name.erase(name.size() - 6);
+            }
+            return name;
+        };
+        mUserInterface.SetMobileHooks(std::move(mobileHooks));
+    }
+
+    initBehavior();
     return true;
+}
+
+bool Application::LoadLevelByLogicalPath(const std::string& levelLogicalPath, std::string& outStatus)
+{
+    ImportedScene imported{};
+    if (!ImportSceneFromUsd(levelLogicalPath, imported))
+    {
+        outStatus = fmt::format("Failed to load '{}'", levelLogicalPath);
+        return false;
+    }
+
+    if (mRenderer) mRenderer->WaitIdle();
+    mGhostReplay.Reset();
+    mIKSystem.ResetRuntimeState();
+    mIKInteractionSystem.Reset(&mSceneEditor.ModelData());
+    mCharacterSystem.Clear();
+    mSceneEditor.ClearForLoad();
+
+    const SceneEditor::ImportResult importRes = mSceneEditor.ImportScene(imported);
+    if (importRes.instances == 0 && importRes.staticLayers == 0)
+    {
+        outStatus = fmt::format("SceneEditor::ImportScene loaded nothing for '{}'", levelLogicalPath);
+        return false;
+    }
+
+    mCurrentScenePath = levelLogicalPath;
+    ModelAndInstanceData& scene = mSceneEditor.ModelData();
+    scene.miResetTierScheduler = true;
+    mSceneEditor.SetMode(Editor::Mode::View); // Mobile runtime always starts in View mode (Decision 1A)
+
+    mCharacterSystem.SyncFromScene(scene);
+    mIKInteractionSystem.SyncStationsFromScene(scene);
+
+    // Ensure a character is possessed and followed in ThirdPerson camera.
+    EntityId possessed = mCharacterSystem.Possessed();
+    int followIdx = -1;
+    if (possessed == kInvalidEntityId)
+    {
+        for (size_t i = 0; i < scene.miModelInstances.size(); ++i)
+        {
+            if (scene.IsCharacterInstance(scene.miModelInstances[i].get()))
+            {
+                possessed = scene.miModelInstances[i]->GetEntityId();
+                mCharacterSystem.Possess(possessed);
+                followIdx = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    else
+    {
+        for (size_t i = 0; i < scene.miModelInstances.size(); ++i)
+        {
+            if (scene.miModelInstances[i] && scene.miModelInstances[i]->GetEntityId() == possessed)
+            {
+                followIdx = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+
+    CameraRig& rig = mRenderer->GetRenderData().rdCameraRig;
+    rig = imported.camera;
+    if (followIdx >= 0)
+    {
+        scene.miSelectedInstance = followIdx;
+        scene.miFollowInstance = followIdx;
+        rig.active = static_cast<int>(CameraType::ThirdPerson);
+        rig.thirdPerson.controlMode = ThirdPersonControlMode::CameraRelative;
+        rig.thirdPerson.distance = std::clamp(rig.thirdPerson.distance, 2.5f, 6.0f);
+        if (Agent* ag = mCharacterSystem.Find(possessed); ag && ag->controller)
+        {
+            rig.thirdPerson.AlignBehindCharacter(ag->controller->Motion().yawDeg);
+        }
+    }
+
+    outStatus = fmt::format("Loaded '{}' ({} inst)", levelLogicalPath, scene.miModelInstances.size());
+    fmt::print("SkeletalAnimMobile: {}\n", outStatus);
+    return true;
+}
+
+bool Application::SyncRemoteAndReload(std::string& outStatus)
+{
+    std::string syncMsg;
+    const bool ok = AssetVFS::Get().SyncRemoteManifest(800, &syncMsg);
+    if (!ok)
+    {
+        outStatus = syncMsg;
+        return false;
+    }
+    const std::string targetLevel =
+            mCurrentScenePath.empty() ? AssetVFS::Get().GetActiveManifest().defaultLevel : mCurrentScenePath;
+    std::string loadMsg;
+    if (!LoadLevelByLogicalPath(targetLevel, loadMsg))
+    {
+        outStatus = syncMsg + " | " + loadMsg;
+        return false;
+    }
+    outStatus = syncMsg + " | Reloaded!";
+    return true;
+}
+
+bool Application::UploadLatestReplayToPc(std::string& outStatus)
+{
+    const std::string baseName =
+            mGhostReplay.ActiveClip().name.empty() ? "mobile_replay" : mGhostReplay.ActiveClip().name;
+    const std::string jsonRel = "Replays/" + baseName + ".replay.json";
+    const std::string posesRel = "Replays/" + baseName + ".poses.bin";
+    const std::string jsonLocal = AssetVFS::Get().ResolveWritablePath(jsonRel);
+    const std::string posesLocal = AssetVFS::Get().ResolveWritablePath(posesRel);
+
+    std::string err;
+    bool savedAny = false;
+    if (mGhostReplay.HasActiveClip())
+    {
+        if (!GhostReplaySystem::SaveReplayJson(jsonLocal, mGhostReplay.ActiveClip(), err))
+        {
+            outStatus = "Save replay failed: " + err;
+            return false;
+        }
+        savedAny = true;
+    }
+    if (!mGhostReplay.ActivePoses().Empty())
+    {
+        if (!GhostReplaySystem::SavePosesBin(posesLocal, mGhostReplay.ActivePoses(), err))
+        {
+            outStatus = "Save poses failed: " + err;
+            return false;
+        }
+        savedAny = true;
+    }
+    if (!savedAny)
+    {
+        outStatus = "No recorded replay or frozen track to upload.";
+        return false;
+    }
+
+    std::string uploadMsg;
+    if (mGhostReplay.HasActiveClip())
+    {
+        if (!AssetVFS::Get().UploadFileToServer(jsonLocal, baseName + ".replay.json", uploadMsg))
+        {
+            outStatus = "Saved locally (" + jsonLocal + ") | " + uploadMsg;
+            return false;
+        }
+    }
+    if (!mGhostReplay.ActivePoses().Empty())
+    {
+        std::string posesMsg;
+        if (!AssetVFS::Get().UploadFileToServer(posesLocal, baseName + ".poses.bin", posesMsg))
+        {
+            outStatus = uploadMsg + " | poses failed: " + posesMsg;
+            return false;
+        }
+        uploadMsg = posesMsg;
+    }
+    outStatus = "Uploaded " + baseName + " (.replay.json + .poses.bin) -> PC!";
+    return true;
+}
+
+void Application::SpawnCrowdNpcs(int count)
+{
+    ModelAndInstanceData& scene = mSceneEditor.ModelData();
+    std::shared_ptr<Model> charModel;
+    for (const auto& inst : scene.miModelInstances)
+    {
+        if (inst && scene.IsCharacterInstance(inst.get()))
+        {
+            charModel = inst->GetModel();
+            break;
+        }
+    }
+    if (!charModel || count <= 0) return;
+
+    const int cols = std::max(1, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(count)))));
+    const float spacing = 1.6f;
+    const size_t clipCount = std::max<size_t>(1, charModel->GetAnimClips().size());
+    std::vector<InstanceSettings> crowdSettings;
+    crowdSettings.reserve(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i)
+    {
+        InstanceSettings s{};
+        const int r = i / cols;
+        const int c = i % cols;
+        s.mWorldPosition = glm::vec3((c - cols * 0.5f) * spacing, 0.0f, -6.0f - r * spacing);
+        s.mAnimClipNr = static_cast<unsigned int>((i * 7) % clipCount);
+        s.mAnimPhase = static_cast<float>((i * 37) % 100) / 100.0f;
+        crowdSettings.push_back(s);
+    }
+    mSceneEditor.AddInstances(charModel, crowdSettings, "Spawn Crowd");
 }
 
 void Application::updateRootCollision(float deltaTime)
@@ -163,7 +405,6 @@ void Application::updateRootCollision(float deltaTime)
                 s.mWorldPosition += push.delta;
                 instance->SetInstanceSettings(s);
             }
-            // Keep Jolt body position and cached RootCapsule wireframe synced with the post-push position.
             mCollisionSystem.SyncPushedInstance(instance, push.delta);
         }
     }
@@ -182,7 +423,6 @@ void Application::updatePerBoneCollision()
         scene.miDebugLines.Clear();
     }
 
-    // Level statics (colliders, zones, markers) on top of collision lines.
     if (scene.miShowLevelStatics)
     {
         for (const StaticLayer& layer : scene.miStaticLayers)
@@ -210,6 +450,7 @@ void Application::updateCharacterInput(float deltaTime)
         player.commands.clear();
         return;
     }
+
     const auto command = [&player](CommandType type, const char* montage = "")
     {
         IntentCommand c;
@@ -217,28 +458,24 @@ void Application::updateCharacterInput(float deltaTime)
         c.montage = montage;
         player.commands.push_back(c);
     };
-    // Free camera owns WASD; every other camera follows the selected instance, so the keys drive the
-    // character. Text fields / hovered panels keep the keyboard (same guard as the cameras).
-    const ImGuiIO& io = ImGui::GetIO();
-    const bool keysFree = !io.WantCaptureKeyboard && !io.WantTextInput;
+
+    const GameplayInputSnapshot& gi = mUserInterface.LastGameplayInput();
     const CameraRig& camRig = mRenderer->GetRenderData().rdCameraRig;
-    const bool characterKeys = keysFree && camRig.ActiveType() != CameraType::Free;
-    if (characterKeys)
+    const bool characterControlActive = camRig.ActiveType() != CameraType::Free;
+
+    if (characterControlActive)
     {
-        // W/S forward, A/D strafe, Q/E turn (suppressed in ThirdPerson CameraRelative), Shift jog, Alt sprint,
-        // Ctrl crouch, V aim (+ Up/Down pitch), Space jump, J punch (F is Follow), H hit, G weapon, K die, U interact.
         CharacterInput& input = player.input;
-        const float rawY = (ImGui::IsKeyDown(ImGuiKey_W) ? 1.0f : 0.0f) - (ImGui::IsKeyDown(ImGuiKey_S) ? 1.0f : 0.0f);
-        const float rawX = (ImGui::IsKeyDown(ImGuiKey_D) ? 1.0f : 0.0f) - (ImGui::IsKeyDown(ImGuiKey_A) ? 1.0f : 0.0f);
-        const float rawTurn = (ImGui::IsKeyDown(ImGuiKey_E) ? 1.0f : 0.0f) - (ImGui::IsKeyDown(ImGuiKey_Q) ? 1.0f : 0.0f);
+        const float rawX = gi.moveVec.x;
+        const float rawY = gi.moveVec.y;
         mRawPlayerMoveInput = glm::vec2(rawX, rawY);
 
-        input.run = ImGui::IsKeyDown(ImGuiKey_LeftShift) || ImGui::IsKeyDown(ImGuiKey_RightShift);
-        input.sprint = ImGui::IsKeyDown(ImGuiKey_LeftAlt) || ImGui::IsKeyDown(ImGuiKey_RightAlt);
+        input.run = gi.run;
+        input.sprint = gi.sprint;
         mPlayerFastMod = input.run || input.sprint;
-        input.crouch = ImGui::IsKeyDown(ImGuiKey_LeftCtrl) || ImGui::IsKeyDown(ImGuiKey_RightCtrl);
-        input.aim = ImGui::IsKeyDown(ImGuiKey_V);
-        input.aimPitch = (ImGui::IsKeyDown(ImGuiKey_UpArrow) ? 1.0f : 0.0f) - (ImGui::IsKeyDown(ImGuiKey_DownArrow) ? 1.0f : 0.0f);
+        input.crouch = gi.crouch;
+        input.aim = gi.aim;
+        input.aimPitch = gi.aimPitch;
 
         const bool useCameraRelative =
                 camRig.ActiveType() == CameraType::ThirdPerson &&
@@ -250,7 +487,6 @@ void Application::updateCharacterInput(float deltaTime)
 
         if (useCameraRelative && possessedAgent != nullptr && possessedAgent->controller != nullptr && !rootControlledByStation)
         {
-            // Decision 3A: suppress Q/E character turn in CameraRelative ThirdPerson mode.
             input.turn = 0.0f;
 
             const glm::vec3 camFwd = camRig.thirdPerson.HorizontalForward();
@@ -264,14 +500,12 @@ void Application::updateCharacterInput(float deltaTime)
 
             if (input.aim)
             {
-                // Aiming (V): Strafe-lock toward camera forward while WASD moves relative to camera.
                 input.hasTargetYaw = true;
                 input.targetYawDeg = YawFromDirection(camFwd);
                 input.targetYawRateDeg = turnRate;
             }
             else if (wishLen > 1e-4f)
             {
-                // Standard action movement: smoothly orient character toward world wish direction.
                 input.hasTargetYaw = true;
                 input.targetYawDeg = YawFromDirection(wishRaw / wishLen);
                 input.targetYawRateDeg = turnRate;
@@ -286,8 +520,6 @@ void Application::updateCharacterInput(float deltaTime)
 
             if (wishLen > 1e-4f)
             {
-                // Project wish direction onto the character's post-turn local basis so 8-way BlendSpace
-                // matches world velocity with zero foot sliding during turns.
                 const glm::vec3 wishDir = wishRaw / wishLen;
                 const glm::vec3 charFwd = ForwardFromYaw(projectedYaw);
                 const glm::vec3 charRight = RightFromYaw(projectedYaw);
@@ -300,22 +532,19 @@ void Application::updateCharacterInput(float deltaTime)
         {
             input.moveY = rawY;
             input.moveX = rawX;
-            input.turn = rawTurn;
+            input.turn = gi.manualTurn;
         }
-        if (ImGui::IsKeyPressed(ImGuiKey_Space, false))
+
+        if (gi.jumpPressed)
         {
             mJumpPressedThisFrame = true;
             command(CommandType::Jump);
         }
-        if (ImGui::IsKeyPressed(ImGuiKey_J, false))
-            command(CommandType::Action, "punch");
-        if (ImGui::IsKeyPressed(ImGuiKey_H, false))
-            command(CommandType::Action, "hit");
-        if (ImGui::IsKeyPressed(ImGuiKey_G, false))
-            command(CommandType::ToggleWeapon);
-        if (ImGui::IsKeyPressed(ImGuiKey_K, false))
-            command(CommandType::Die);
-        if (ImGui::IsKeyPressed(ImGuiKey_U, false))
+        if (gi.punchPressed) command(CommandType::Action, "punch");
+        if (gi.hitPressed) command(CommandType::Action, "hit");
+        if (gi.weaponPressed) command(CommandType::ToggleWeapon);
+        if (gi.diePressed) command(CommandType::Die);
+        if (gi.interactPressed)
         {
             bool handledByStation = false;
             if (!mSceneEditor.IsEditMode())
@@ -345,6 +574,212 @@ void Application::updateCharacterInput(float deltaTime)
     }
 }
 
+void Application::HandleCallbackEvent(const SDL_Event& e)
+{
+    if (mPlatform)
+    {
+        mPlatform->ProcessEvent(e);
+    }
+}
+
+void Application::BeginCallbackFrame()
+{
+    if (mPlatform)
+    {
+        mPlatform->GetInputState().BeginFrame();
+    }
+}
+
+bool Application::StepFrame(bool pollEvents)
+{
+    if (!mPlatform || !mPlatform->GetMainWindow() || mPlatform->GetMainWindow()->ShouldClose())
+    {
+        return false;
+    }
+
+    if (pollEvents)
+    {
+        mPlatform->PumpEvents();
+    }
+    else
+    {
+        mPlatform->FinishCallbackEvents();
+    }
+    if (mPlatform->GetMainWindow()->ShouldClose())
+    {
+        return false;
+    }
+
+    // iOS background safety: never submit GPU/Metal commands while suspended in background.
+    if (mPlatform->IsBackgrounded())
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        return true;
+    }
+
+    const double nowSec = mPlatform->GetTimeSeconds();
+    float deltaTime = 1.0f / 60.0f;
+    if (mFrameClockInitialized)
+    {
+        deltaTime = static_cast<float>(std::clamp(nowSec - mLastFrameTimeSec, 0.0005, 0.1));
+    }
+    mLastFrameTimeSec = nowSec;
+    mFrameClockInitialized = true;
+
+    if (mFrameLimit >= 0)
+    {
+        if (mFramesRendered > 0 && mFramesRendered % 30 == 0)
+        {
+            printFrameStats("frame");
+        }
+        if (mFramesRendered >= mFrameLimit)
+        {
+            printFrameStats("final");
+            if (mVerifyAtEnd) runVerification();
+            if (mControllerScript) verifyControllerLog();
+            if (mBehaviorSmoke) verifyBehaviorSmoke();
+            return false;
+        }
+    }
+    if (mFixedDeltaTime > 0.0f)
+    {
+        deltaTime = mFixedDeltaTime;
+    }
+
+    bool frozenForGhost = false;
+    tickGhostReplayPreSimulation(deltaTime, frozenForGhost);
+
+    IWindow* win = mPlatform->GetMainWindow();
+    const unsigned int pxW = static_cast<unsigned int>(std::max(1.0f, std::round(win->GetPixelWidth() * mResolutionScale)));
+    const unsigned int pxH = static_cast<unsigned int>(std::max(1.0f, std::round(win->GetPixelHeight() * mResolutionScale)));
+    mRenderer->SetSize(pxW, pxH);
+    mUserInterface.SetWindowMetrics(win);
+
+    // Build mobile HUD + drawer + touch controls and collect Layer-3 GameplayInputSnapshot.
+    mUserInterface.CreateFrame(mRenderer->GetRenderData(), mSceneEditor, mPlatform->GetInputState(), deltaTime);
+    mUserInterface.Render(mRenderer->GetRenderData());
+
+    // Push unified touch/gamepad camera & pick inputs into Renderer.
+    const GameplayInputSnapshot& gi = mUserInterface.LastGameplayInput();
+    {
+        CameraInput extCam{};
+        extCam.mouseDelta = gi.cameraOrbitDelta;
+        extCam.lookActive = gi.cameraOrbitActive;
+        extCam.scroll = gi.cameraZoomDelta;
+        if (mRenderer->GetRenderData().rdCameraRig.ActiveType() == CameraType::Free)
+        {
+            extCam.moveForward = gi.moveVec.y;
+            extCam.moveRight = gi.moveVec.x;
+        }
+        mRenderer->SetExternalCameraInput(extCam);
+        if (gi.pickTapPressed)
+        {
+            const float sx = win->GetWidth() > 0 ? static_cast<float>(pxW) / static_cast<float>(win->GetWidth()) : 1.0f;
+            const float sy = win->GetHeight() > 0 ? static_cast<float>(pxH) / static_cast<float>(win->GetHeight()) : 1.0f;
+            mRenderer->RequestPickPixel(static_cast<uint32_t>(std::max(0.0f, gi.pickTapLogicalPos.x * sx)),
+                                        static_cast<uint32_t>(std::max(0.0f, gi.pickTapLogicalPos.y * sy)));
+        }
+    }
+
+    mRenderer->PrepareCameraForScheduling(deltaTime, mSceneEditor.ModelData());
+
+    if (!frozenForGhost)
+    {
+        {
+            if (mSceneEditor.ModelData().miResetTierScheduler)
+            {
+                mIKSystem.ResetRuntimeState();
+                mIKInteractionSystem.Reset(&mSceneEditor.ModelData());
+            }
+            const RRenderData& rd = mRenderer->GetRenderData();
+            const float aspect = rd.rdOutputResolution.y > 0
+                                         ? static_cast<float>(rd.rdOutputResolution.x) /
+                                                   static_cast<float>(rd.rdOutputResolution.y)
+                                         : 16.0f / 9.0f;
+            mTierScheduler.Update(deltaTime,
+                                  mSceneEditor.ModelData(),
+                                  rd.rdCameraRig,
+                                  aspect,
+                                  &mCharacterSystem,
+                                  mCollisionSystem.GetSettings().mode);
+        }
+
+        if (mControllerScript) checkControllerFrame(mFramesRendered);
+        updateAgents(deltaTime);
+        tickGhostReplayPostAgents();
+        if (mBehaviorSmoke) observeBehaviorFrame(mFramesRendered);
+
+        mIKInteractionSystem.UpdatePreAnimation(deltaTime,
+                                                mSceneEditor.ModelData(),
+                                                mCollisionSystem,
+                                                mSceneEditor.IsEditMode(),
+                                                &mCharacterSystem,
+                                                mRawPlayerMoveInput,
+                                                mPlayerFastMod,
+                                                mJumpPressedThisFrame);
+
+        updateRootCollision(deltaTime);
+
+        mIKSystem.PrepareTargets(deltaTime,
+                                 mSceneEditor.ModelData(),
+                                 mCollisionSystem,
+                                 mRenderer->GetRenderData().rdCameraRig);
+        mIKInteractionSystem.ApplyTargetsPreEval(mSceneEditor.ModelData());
+
+        mAnimationSystem.Update(deltaTime, mSceneEditor.ModelData());
+        mIKInteractionSystem.UpdateAttachedProps(mSceneEditor.ModelData());
+        tickGhostReplayPostAnimation(deltaTime);
+        updatePerBoneCollision();
+    }
+    else
+    {
+        mSceneEditor.ModelData().miDebugLines.Clear();
+        if (mSceneEditor.ModelData().miShowLevelStatics)
+        {
+            for (const StaticLayer& layer : mSceneEditor.ModelData().miStaticLayers)
+            {
+                AppendLevelStaticsLines(layer.statics, mSceneEditor.ModelData().miDebugLines);
+            }
+        }
+    }
+
+    mRenderer->UpdateActiveCamera(deltaTime, mSceneEditor.ModelData());
+
+    {
+        ModelAndInstanceData& scene = mSceneEditor.ModelData();
+        scene.miXRayDebugLines.Clear();
+        mTierScheduler.AppendDebugLines(scene, mRenderer->GetRenderData().rdCameraRig, scene.miDebugLines);
+        mIKSystem.BuildDebugLines(scene.miDebugLines, scene.miXRayDebugLines, scene);
+        mIKInteractionSystem.BuildDebugLines(scene.miDebugLines, scene);
+    }
+
+    tickGhostReplayPreDraw();
+
+    if (!mRenderer->Draw(deltaTime, mSceneEditor.ModelData()))
+    {
+        return false;
+    }
+    if (tickGhostReplayPostDraw())
+    {
+        return false;
+    }
+    updateBehaviorFrameEnd();
+    ++mFramesRendered;
+
+    // Gentle frame pacing on 60Hz target when VSync is off or ProMotion is unlocked.
+    if (mFixedDeltaTime <= 0.0f && mTargetFps > 0 && mFrameLimit < 0)
+    {
+        const double targetSec = 1.0 / static_cast<double>(mTargetFps);
+        const double elapsedSec = mPlatform->GetTimeSeconds() - nowSec;
+        if (elapsedSec + 0.001 < targetSec)
+        {
+            std::this_thread::sleep_for(std::chrono::duration<double>(targetSec - elapsedSec - 0.0005));
+        }
+    }
+
+    return true;
+}
+
 void Application::MainLoop()
 {
     if (mCollisionBench)
@@ -352,187 +787,19 @@ void Application::MainLoop()
         runCollisionBench();
         return;
     }
-    std::chrono::time_point<std::chrono::steady_clock> loopStartTime = std::chrono::steady_clock::now();
-    std::chrono::time_point<std::chrono::steady_clock> loopEndTime = std::chrono::steady_clock::now();
-    float deltaTime = 0.0f;
 
-    // Reflect the editor mode in the window title. Start in View (no suffix); update only on change.
-    bool lastEditMode = mSceneEditor.IsEditMode();
-    mPlatform->GetMainWindow()->SetTitle((mBaseTitle + (lastEditMode ? "  [edit]" : "")).c_str());
-
-    while (!mPlatform->GetMainWindow()->ShouldClose())
+    // Auto-load default level (Contact Lab) when launched interactively without --scene (Decision 1A).
+    if (mCurrentScenePath.empty() && mSceneEditor.ModelData().miModelInstances.empty())
     {
-        if (mFrameLimit >= 0)
-        {
-            if (mFramesRendered > 0 && mFramesRendered % 30 == 0)
-            {
-                printFrameStats("frame");
-            }
-            if (mFramesRendered >= mFrameLimit)
-            {
-                printFrameStats("final");
-                if (mVerifyAtEnd)
-                {
-                    runVerification();
-                }
-                if (mControllerScript)
-                {
-                    verifyControllerLog();
-                }
-                if (mBehaviorSmoke)
-                {
-                    verifyBehaviorSmoke();
-                }
-                break;
-            }
-        }
-        if (mFixedDeltaTime > 0.0f)
-        {
-            deltaTime = mFixedDeltaTime;
-        }
+        std::string status;
+        const std::string defaultLevel = AssetVFS::Get().GetActiveManifest().defaultLevel.empty()
+                                                 ? std::string("level/contact_lab.level.json")
+                                                 : AssetVFS::Get().GetActiveManifest().defaultLevel;
+        LoadLevelByLogicalPath(defaultLevel, status);
+    }
 
-        bool frozenForGhost = false;
-        tickGhostReplayPreSimulation(deltaTime, frozenForGhost);
-
-        mRenderer->SetSize(mPlatform->GetMainWindow()->GetWidth(), mPlatform->GetMainWindow()->GetHeight());
-
-        // Build the UI for this frame (reads renderer telemetry, reads/edits the SceneEditor) before
-        // rendering, so this frame's ImguiPass draws this frame's UI. ImGui draw data is global state.
-        mUserInterface.CreateFrame(mRenderer->GetRenderData(), mSceneEditor);
-        mUserInterface.Render(mRenderer->GetRenderData());
-
-        // Refresh the active camera's viewMatrix BEFORE TierScheduler::Update so frame 0 and camera
-        // switch frames never classify the crowd against an identity or 1-frame-stale viewMatrix.
-        mRenderer->PrepareCameraForScheduling(deltaTime, mSceneEditor.ModelData());
-
-        if (!frozenForGhost)
-        {
-            // Tier scheduler runs BEFORE agents so CharacterController::ResolveNodes, AnimationSystem,
-            // CollisionSystem and HybridEvalComputePass all read the same per-instance tier for this frame.
-            {
-                if (mSceneEditor.ModelData().miResetTierScheduler)
-                {
-                    mIKSystem.ResetRuntimeState();
-                    mIKInteractionSystem.Reset(&mSceneEditor.ModelData());
-                }
-                const RRenderData& rd = mRenderer->GetRenderData();
-                const float aspect = rd.rdOutputResolution.y > 0
-                                             ? static_cast<float>(rd.rdOutputResolution.x) /
-                                                       static_cast<float>(rd.rdOutputResolution.y)
-                                             : 16.0f / 9.0f;
-                mTierScheduler.Update(deltaTime,
-                                      mSceneEditor.ModelData(),
-                                      rd.rdCameraRig,
-                                      aspect,
-                                      &mCharacterSystem,
-                                      mCollisionSystem.GetSettings().mode);
-            }
-
-            // Agents: perception -> decisions -> steering -> state machines decide graph inputs & movement.
-            if (mControllerScript)
-            {
-                checkControllerFrame(mFramesRendered);
-            }
-            updateAgents(deltaTime);
-            tickGhostReplayPostAgents();
-            if (mBehaviorSmoke)
-            {
-                observeBehaviorFrame(mFramesRendered);
-            }
-
-            // Iter 2/3: Contact_Lab interactions (A-tier RM, Motion Warping, local-layer slots, wall/handrail, 4-way RockFace climb & GazeTarget).
-            // Pass raw unprojected WASD so 4-way RockFace climbing stays W=Up, S=Down, A=Left, D=Right regardless of camera orbit angle.
-            mIKInteractionSystem.UpdatePreAnimation(deltaTime,
-                                                    mSceneEditor.ModelData(),
-                                                    mCollisionSystem,
-                                                    mSceneEditor.IsEditMode(),
-                                                    &mCharacterSystem,
-                                                    mRawPlayerMoveInput,
-                                                    mPlayerFastMod,
-                                                    mJumpPressedThisFrame);
-
-            // Phase 1 Collision (decision 1A): sync + root pushback BEFORE animation/IK so every character's
-            // world position is final before animation and IK probes evaluate.
-            updateRootCollision(deltaTime);
-
-            // Layer 2 & 3 IK target preparation: terrain probes (A-tier every frame, B-tier every N frames),
-            // pelvis offset smoothing, Look-At target blackboard fill. Zero work on C-tier.
-            mIKSystem.PrepareTargets(deltaTime,
-                                     mSceneEditor.ModelData(),
-                                     mCollisionSystem,
-                                     mRenderer->GetRenderData().rdCameraRig);
-            mIKInteractionSystem.ApplyTargetsPreEval(mSceneEditor.ModelData());
-
-            // Single-pass animation evaluation: CPU-authoritative A-tier populates mCpuPose once; GPU B/C stay on GPU.
-            mAnimationSystem.Update(deltaTime, mSceneEditor.ModelData());
-
-            // Iter 2: Update hand-attached dynamic props (Cup / Case) from this frame's clean A-tier CPU pose.
-            mIKInteractionSystem.UpdateAttachedProps(mSceneEditor.ModelData());
-
-            // Capture clean A-tier CPU pose into Ghost & Replay rolling buffer / active track.
-            tickGhostReplayPostAnimation(deltaTime);
-
-            // Phase 2 Collision: update A-tier PerBone compound shapes from the clean mCpuPose (zero re-eval)
-            // and rebuild collision + level static debug lines.
-            updatePerBoneCollision();
-        }
-        else
-        {
-            // Keep debug lines clean while frozen so ghost trails stay crisp.
-            mSceneEditor.ModelData().miDebugLines.Clear();
-            if (mSceneEditor.ModelData().miShowLevelStatics)
-            {
-                for (const StaticLayer& layer : mSceneEditor.ModelData().miStaticLayers)
-                {
-                    AppendLevelStaticsLines(layer.statics, mSceneEditor.ModelData().miDebugLines);
-                }
-            }
-        }
-
-        // Finalize the active camera from this frame's ImGui input + post-animation follow target (head bone).
-        mRenderer->UpdateActiveCamera(deltaTime, mSceneEditor.ModelData());
-
-        // Draw tier visuals, distance rings & IK debug overlays AFTER UpdateActiveCamera.
-        {
-            ModelAndInstanceData& scene = mSceneEditor.ModelData();
-            scene.miXRayDebugLines.Clear();
-            mTierScheduler.AppendDebugLines(scene, mRenderer->GetRenderData().rdCameraRig, scene.miDebugLines);
-            mIKSystem.BuildDebugLines(scene.miDebugLines, scene.miXRayDebugLines, scene);
-            mIKInteractionSystem.BuildDebugLines(scene.miDebugLines, scene);
-        }
-
-        // Build multi-frame ghost mesh list, key-bone trails, and queue any PNG/video frame capture.
-        tickGhostReplayPreDraw();
-
-        if (!mRenderer->Draw(deltaTime, mSceneEditor.ModelData()))
-        {
-            break;
-        }
-        if (tickGhostReplayPostDraw())
-        {
-            break;
-        }
-        // Checkpoint save / load requests run here, when every system is in a consistent state (§8.4).
-        updateBehaviorFrameEnd();
-        ++mFramesRendered;
-
-        const bool editMode = mSceneEditor.IsEditMode();
-        if (editMode != lastEditMode)
-        {
-            mPlatform->GetMainWindow()->SetTitle((mBaseTitle + (editMode ? "  [edit]" : "")).c_str());
-            lastEditMode = editMode;
-        }
-
-        mPlatform->PumpEvents();
-
-        /* calculate the time we needed for the current frame, feed it to the next draw() call */
-        loopEndTime = std::chrono::steady_clock::now();
-
-        /* delta time in seconds */
-        deltaTime = std::chrono::duration_cast<std::chrono::microseconds>(loopEndTime - loopStartTime).count() /
-                    1'000'000.0f;
-
-        loopStartTime = loopEndTime;
+    while (StepFrame())
+    {
     }
 }
 
@@ -540,8 +807,6 @@ void Application::Cleanup()
 {
     if (mRenderer)
     {
-        // Order matters: the device must stay alive while the UI and the scene's models release their
-        // GPU resources. The Renderer tears down its own device last.
         mRenderer->FlushFrameCaptures();
         mRenderer->WaitIdle();
         mCollisionSystem.Shutdown();

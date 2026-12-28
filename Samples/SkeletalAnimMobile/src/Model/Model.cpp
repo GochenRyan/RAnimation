@@ -11,6 +11,7 @@
 #include <Model/Model.h>
 #include <Model/TrsSource.h>
 #include <Model/UsdModelLoader.h>
+#include <Platform/AssetVFS.h>
 #include <Renderer/NRITexture.h>
 #include <Renderer/NRITrsTexture.h>
 #include <RHIWrap/Helper.h>
@@ -34,7 +35,7 @@ bool Model::LoadModel(RRenderData& renderData, std::string modelFilename, unsign
     }
 
     /* add a white texture in case there is no diffuse tex but colors */
-    std::string whiteTexName = ASSETS_SRC_DIR "/SkeletalAnimation/textures/white.png";
+    std::string whiteTexName = "textures/white.png";
     if (!utils::LoadTexture(whiteTexName, mWhiteTexture.texture))
     {
         fmt::print(stderr,
@@ -51,7 +52,7 @@ bool Model::LoadModel(RRenderData& renderData, std::string modelFilename, unsign
     }
 
     /* add a placeholder texture in case there is no diffuse tex */
-    std::string placeholderTexName = ASSETS_SRC_DIR "/SkeletalAnimation/textures/missing_tex.png";
+    std::string placeholderTexName = "textures/missing_tex.png";
     if (!utils::LoadTexture(placeholderTexName, mPlaceholderTexture.texture))
     {
         fmt::print(stderr,
@@ -240,7 +241,7 @@ bool Model::LoadModel(RRenderData& renderData, std::string modelFilename, unsign
 
     {
         const std::string ikPath = IKRigAsset::DefaultPathForModel(modelFilename);
-        if (!ikPath.empty() && std::filesystem::exists(ikPath))
+        if (!ikPath.empty() && AssetVFS::Get().FileExists(ikPath))
         {
             std::string ikErr;
             if (mIKRig.LoadFromFile(ikPath, ikErr))

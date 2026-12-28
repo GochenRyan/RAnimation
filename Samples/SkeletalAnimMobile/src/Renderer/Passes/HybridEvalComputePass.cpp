@@ -126,7 +126,7 @@ namespace RAnimation
         const nri::DeviceDesc& deviceDesc = context.NRI.GetDeviceDesc(context.device);
         utils::ShaderCodeStorage shaderCodeStorage;
         nri::ShaderDesc shader = utils::LoadShader(deviceDesc.graphicsAPI,
-                                                   SHADER_SRC_DIR "/SkeletalAnimIK/hybrid_eval.cs",
+                                                   "shaders/hybrid_eval.cs",
                                                    shaderCodeStorage);
 
         nri::ComputePipelineDesc pipelineDesc = {};

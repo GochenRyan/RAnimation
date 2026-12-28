@@ -20,6 +20,7 @@
 #include <Controls/CharacterController.h>
 #include <Model/Model.h>
 #include <Model/ModelInstance.h>
+#include <Platform/AssetVFS.h>
 
 using namespace RAnimation;
 
@@ -31,21 +32,8 @@ namespace
         {
             return {};
         }
-        if (std::filesystem::exists(rawPath))
-        {
-            return rawPath;
-        }
-        const std::filesystem::path assetsCandidate = std::filesystem::path(ASSETS_SRC_DIR) / rawPath;
-        if (std::filesystem::exists(assetsCandidate))
-        {
-            return assetsCandidate.string();
-        }
-        const std::filesystem::path repoCandidate = std::filesystem::path(ASSETS_SRC_DIR).parent_path() / rawPath;
-        if (std::filesystem::exists(repoCandidate))
-        {
-            return repoCandidate.string();
-        }
-        return rawPath;
+        const std::string resolved = AssetVFS::Get().ResolveReadablePath(rawPath);
+        return resolved.empty() ? rawPath : resolved;
     }
 
     GhostStyle ParseGhostStyle(const std::string& s)

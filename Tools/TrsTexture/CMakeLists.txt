@@ -22,6 +22,10 @@ endif()
 # and clip-sampling sources directly so node order, bind-pose decomposition and keyframe sampling are
 # bit-identical with the runtime (header-only use of the sample's include tree; NRI is never linked).
 # ---------------------------------------------------------------------------------------------------
+# ---------------------------------------------------------------------------------------------------
+# TrsTextureBaker (desktop-only, requires OpenUSD)
+# ---------------------------------------------------------------------------------------------------
+if(RANIM_HAS_USD AND NOT IOS)
 set(RANIM_CONTROLS_DIR ${CMAKE_SOURCE_DIR}/Samples/SkeletalAnimControls)
 
 add_executable(TrsTextureBaker
@@ -77,3 +81,4 @@ if(EXISTS ${RANIM_CONTROLS_ASSETS}/ual_mannequin/UAL_Mannequin.asset.usda)
     ranim_add_trs_bake(${RANIM_CONTROLS_ASSETS}/ual_mannequin UAL_Mannequin)
 endif()
 add_custom_target(BakeTrsTextures DEPENDS ${RANIM_TRS_BAKE_STAMPS})
+endif()

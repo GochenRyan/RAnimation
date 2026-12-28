@@ -37,6 +37,36 @@ int SDLWindow::GetHeight() const
     return h;
 }
 
+int SDLWindow::GetPixelWidth() const
+{
+    int w = 0, h = 0;
+    SDL_GetWindowSizeInPixels(m_window, &w, &h);
+    return w > 0 ? w : GetWidth();
+}
+
+int SDLWindow::GetPixelHeight() const
+{
+    int w = 0, h = 0;
+    SDL_GetWindowSizeInPixels(m_window, &w, &h);
+    return h > 0 ? h : GetHeight();
+}
+
+float SDLWindow::GetDisplayScale() const
+{
+    const float s = SDL_GetWindowDisplayScale(m_window);
+    return s > 0.1f ? s : 1.0f;
+}
+
+SafeAreaRect SDLWindow::GetSafeArea() const
+{
+    SDL_Rect r{};
+    if (SDL_GetWindowSafeArea(m_window, &r) && r.w > 0 && r.h > 0)
+    {
+        return SafeAreaRect{r.x, r.y, r.w, r.h};
+    }
+    return SafeAreaRect{0, 0, GetWidth(), GetHeight()};
+}
+
 bool SDLWindow::ShouldClose() const
 {
     return m_shouldClose;
@@ -84,9 +114,7 @@ NativeWindowHandle SDLWindow::GetNativeHandle() const
 
 #elif defined(__APPLE__)
 
-    // On the Apple platform, the rendering layer prioritizes returning Metal's CAMetalLayer*
-    // SDL_GetWindowProperties can only directly obtain NSWindow*，
-    // a genuine CAMetalLayer* requires SDL_Metal_CreateView + SDL_Metal_GetLayer
+    // On Apple platforms (iOS & macOS), prioritize returning CAMetalLayer* via SDL_Metal_CreateView.
     if (EnsureMetalView())
     {
         void* metalLayer = SDL_Metal_GetLayer(m_metalView);
@@ -98,14 +126,12 @@ NativeWindowHandle SDLWindow::GetNativeHandle() const
         }
     }
 
-    // Roll back to the NSWindow* of Cocoa
     handle.backend = NativeWindowBackend::Cocoa;
     handle.cocoa.nsWindow = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);
     return handle;
 
 #elif defined(__linux__)
 
-    // Priority will be given to Wayland. If you fail to get it, it will be returned to X11
     if (void* wlDisplay = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, nullptr))
     {
         handle.backend = NativeWindowBackend::Wayland;
@@ -119,7 +145,7 @@ NativeWindowHandle SDLWindow::GetNativeHandle() const
         handle.backend = NativeWindowBackend::X11;
         handle.x11.display = x11Display;
         handle.x11.window =
-            static_cast<std::uint64_t>(SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0));
+                static_cast<std::uint64_t>(SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0));
         return handle;
     }
 

@@ -72,10 +72,10 @@ namespace RAnimation
         utils::ShaderCodeStorage shaderCodeStorage;
         nri::ShaderDesc shaderStages[] = {
                 utils::LoadShader(deviceDesc.graphicsAPI,
-                                  SHADER_SRC_DIR "/SkeletalAnimIK/outline.vs",
+                                  "shaders/outline.vs",
                                   shaderCodeStorage),
                 utils::LoadShader(deviceDesc.graphicsAPI,
-                                  SHADER_SRC_DIR "/SkeletalAnimIK/outline.fs",
+                                  "shaders/outline.fs",
                                   shaderCodeStorage),
         };
 

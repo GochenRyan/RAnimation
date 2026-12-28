@@ -8,6 +8,7 @@
 #include <detex.h>
 #include <stb_image.h>
 
+#include <Platform/AssetVFS.h>
 #include <RHIWrap/Utils.h>
 
 //========================================================================================================================
@@ -56,11 +57,17 @@ const char* utils::GetFileName(const std::string& path) {
 
 bool utils::LoadFile(const std::string& path, std::vector<uint8_t>& data)
 {
+    std::string err;
+    if (RAnimation::AssetVFS::Get().ReadFileBytes(path, data, err))
+    {
+        return !data.empty();
+    }
+
     FILE* file = fopen(path.c_str(), "rb");
 
     if (file == nullptr)
     {
-        printf("ERROR: File '%s' is not found!\n", path.c_str());
+        printf("ERROR: File '%s' is not found! (%s)\n", path.c_str(), err.c_str());
         data.clear();
         return false;
     }
@@ -271,17 +278,17 @@ namespace utils
                 rgba8 = &image[0];
             }
 
-            // Average color
-            float4 avgColor = float4::Zero();
+            // Average alpha
+            double alphaSum = 0.0;
             const size_t pixelNum = lastMip->width * lastMip->height;
             for (size_t i = 0; i < pixelNum; i++)
-                avgColor += Packing::unorm_to_float4<8, 8, 8, 8>(*(uint32_t*) (rgba8 + i * 4));
-            avgColor /= float(pixelNum);
+                alphaSum += static_cast<double>(rgba8[i * 4 + 3]) / 255.0;
+            const float avgAlpha = pixelNum > 0 ? static_cast<float>(alphaSum / static_cast<double>(pixelNum)) : 1.0f;
 
-            if (texture.alphaMode != AlphaMode::PREMULTIPLIED && avgColor.w < 254.0f / 255.0f)
+            if (texture.alphaMode != AlphaMode::PREMULTIPLIED && avgAlpha < 254.0f / 255.0f)
                 texture.alphaMode = AlphaMode::TRANSPARENT;
 
-            if (texture.alphaMode == AlphaMode::TRANSPARENT && avgColor.w == 0.0f)
+            if (texture.alphaMode == AlphaMode::TRANSPARENT && avgAlpha == 0.0f)
             {
                 printf("WARNING: Texture '%s' is fully transparent!\n", name.c_str());
                 texture.alphaMode = AlphaMode::OFF;
@@ -294,19 +301,31 @@ bool utils::LoadTexture(const std::string& path, Texture& texture, bool computeA
 {
     printf("Loading texture '%s'...\n", GetFileName(path));
 
+    std::string err;
+    const std::string resolved = RAnimation::AssetVFS::Get().ResolveReadablePath(path, &err);
+    const std::string& loadPath = resolved.empty() ? path : resolved;
+
     detexTexture** dTexture = nullptr;
     int mipNum = 0;
 
-    if (!detexLoadTextureFileWithMipmaps(path.c_str(), 32, &dTexture, &mipNum))
+    if (detexLoadTextureFileWithMipmaps(loadPath.c_str(), 32, &dTexture, &mipNum))
     {
-        printf("ERROR: Can't load texture '%s'\n", path.c_str());
-
-        return false;
+        PostProcessTexture(loadPath, texture, computeAvgColorAndAlphaMode, dTexture, mipNum);
+        return true;
     }
 
-    PostProcessTexture(path, texture, computeAvgColorAndAlphaMode, dTexture, mipNum);
+    // Fallback to stb_image (handles JPG/PNG seamlessly on iOS & desktop when detex only supports KTX/DDS).
+    std::vector<uint8_t> fileBytes;
+    if (LoadFile(loadPath, fileBytes) && !fileBytes.empty())
+    {
+        if (LoadTextureFromMemory(loadPath, fileBytes.data(), static_cast<int>(fileBytes.size()), texture, computeAvgColorAndAlphaMode))
+        {
+            return true;
+        }
+    }
 
-    return true;
+    printf("ERROR: Can't load texture '%s'\n", loadPath.c_str());
+    return false;
 }
 
 bool utils::LoadTextureFromMemory(
