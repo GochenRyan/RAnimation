@@ -23,6 +23,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -73,6 +74,26 @@ def detect_pc_lan_ip(target_host: str = "") -> str:
     return "127.0.0.1"
 
 
+def read_keychain_password(cfg: dict) -> str:
+    val = os.environ.get("RANIM_MAC_KEYCHAIN_PASS") or cfg.get("keychainPassword", "")
+    if val:
+        return val
+    if sys.platform == "win32":
+        import winreg
+        for hive, subkey in [
+            (winreg.HKEY_CURRENT_USER, "Environment"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+        ]:
+            try:
+                with winreg.OpenKey(hive, subkey) as k:
+                    reg_val, _ = winreg.QueryValueEx(k, "RANIM_MAC_KEYCHAIN_PASS")
+                    if reg_val:
+                        return str(reg_val)
+            except OSError:
+                continue
+    return ""
+
+
 def load_config() -> dict:
     path = CONFIG_LOCAL if CONFIG_LOCAL.is_file() else CONFIG_EXAMPLE
     if path.is_file():
@@ -80,18 +101,37 @@ def load_config() -> dict:
     return {}
 
 
-def ssh_run(host: str, remote_cmd: str, capture: bool = False, check: bool = True) -> subprocess.CompletedProcess:
+def quote_remote_path(path_str: str) -> str:
+    """Shell-quote a POSIX path while preserving leading '~/' home expansion."""
+    if path_str == "~":
+        return '"$HOME"'
+    if path_str.startswith("~/"):
+        return '"$HOME"/' + shlex.quote(path_str[2:])
+    return shlex.quote(path_str)
+
+
+def ssh_run(
+    host: str,
+    remote_cmd: str,
+    capture: bool = False,
+    check: bool = True,
+    stdin_text: str | None = None,
+) -> subprocess.CompletedProcess:
     full_cmd = f'export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"; {remote_cmd}'
     cmd = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", host, full_cmd]
+    kwargs: dict = {}
+    if stdin_text is not None:
+        kwargs["input"] = stdin_text
+        kwargs["text"] = True
     if capture:
-        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kwargs)
     else:
-        res = subprocess.run(cmd)
+        res = subprocess.run(cmd, **kwargs)
     if check and res.returncode != 0:
         if capture:
             sys.stderr.write(res.stdout)
             sys.stderr.write(res.stderr)
-        safe_cmd = re.sub(r"(unlock-keychain\s+-p\s+)'[^']*'", r"\1'<redacted>'", remote_cmd)
+        safe_cmd = re.sub(r"(unlock-keychain\s+-p\s+)\S+", r"\1<redacted>", remote_cmd)
         raise RuntimeError(f"SSH command failed (exit {res.returncode}): {safe_cmd}")
     return res
 
@@ -106,6 +146,7 @@ def sync_paths_via_tar(host: str, remote_dir: str, rel_paths: list[str], exclude
         tar_cmd += ["--exclude", ex]
     tar_cmd += existing
 
+    q_remote_dir = quote_remote_path(remote_dir)
     ssh_cmd = [
         "ssh",
         "-o",
@@ -113,7 +154,7 @@ def sync_paths_via_tar(host: str, remote_dir: str, rel_paths: list[str], exclude
         "-o",
         "StrictHostKeyChecking=accept-new",
         host,
-        f"mkdir -p {remote_dir} && tar -xf - -C {remote_dir}",
+        f"mkdir -p {q_remote_dir} && tar -xf - -C {q_remote_dir}",
     ]
 
     p_tar = subprocess.Popen(tar_cmd, cwd=str(REPO_ROOT), stdout=subprocess.PIPE)
@@ -145,22 +186,58 @@ def sync_bundle(host: str, remote_dir: str, thin_bundle: bool):
 
 
 def patch_remote_nri_for_ios(host: str, remote_dir: str):
-    """Patch only the Mac staging copy of Packages/NRI so iOS dlopen() finds embedded MoltenVK.framework.
+    """Patch only the Mac staging copy of Packages/NRI for direct iOS MoltenVK.framework usage:
+      1. SharedExternal.h: load @rpath/MoltenVK.framework/MoltenVK instead of libvulkan.1.dylib on iOS
+      2. Creation.cpp & DeviceVK.hpp: do not require VK_KHR_portability_enumeration when talking directly
+         to MoltenVK ICD without the Khronos Vulkan Loader (only enable it if supported).
     Keeps the local Packages/NRI git submodule 100% untouched. Idempotent (preserves mtime if already patched).
     """
-    py = (
-        "import pathlib, sys; "
-        f"p = pathlib.Path('{remote_dir}/Packages/NRI/Source/Shared/SharedExternal.h').expanduser(); "
-        "txt = p.read_text(encoding='utf-8'); "
-        "marker = '@rpath/MoltenVK.framework/MoltenVK'; "
-        "sys.exit(0) if marker in txt else None; "
-        "old = '#elif defined(__APPLE__)\\n#    define NRI_VULKAN_LOADER_NAME \"libvulkan.1.dylib\" // TODO: libvulkan.dylib?'; "
-        "new = '#elif defined(__APPLE__)\\n#    include <TargetConditionals.h>\\n#    if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE\\n#        define NRI_VULKAN_LOADER_NAME \"@rpath/MoltenVK.framework/MoltenVK\"\\n#    else\\n#        define NRI_VULKAN_LOADER_NAME \"libvulkan.1.dylib\" // TODO: libvulkan.dylib?\\n#    endif'; "
-        "assert old in txt, 'Expected NRI_VULKAN_LOADER_NAME line not found in SharedExternal.h'; "
-        "p.write_text(txt.replace(old, new, 1), encoding='utf-8'); "
-        "print('[PATCH] Updated remote staging Packages/NRI SharedExternal.h for iOS MoltenVK.framework')"
-    )
-    ssh_run(host, f"python3 -c {json.dumps(py)}")
+    py = f"""
+import pathlib
+
+root = (pathlib.Path({json.dumps(remote_dir)}).expanduser() / 'Packages/NRI/Source')
+
+def patch(rel, marker, old, new):
+    p = root / rel
+    txt = p.read_text(encoding='utf-8').replace('\\r\\n', '\\n')
+    if marker in txt:
+        return
+    assert old in txt, f'Pattern not found in {{p}}'
+    p.write_text(txt.replace(old, new, 1), encoding='utf-8')
+    print(f'[PATCH] Updated remote staging Packages/NRI/Source/{{rel}} for iOS MoltenVK')
+
+patch(
+    'Shared/SharedExternal.h',
+    '@rpath/MoltenVK.framework/MoltenVK',
+    '#elif defined(__APPLE__)\\n#    define NRI_VULKAN_LOADER_NAME "libvulkan.1.dylib" // TODO: libvulkan.dylib?',
+    '#elif defined(__APPLE__)\\n#    include <TargetConditionals.h>\\n#    if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE\\n#        define NRI_VULKAN_LOADER_NAME "@rpath/MoltenVK.framework/MoltenVK"\\n#    else\\n#        define NRI_VULKAN_LOADER_NAME "libvulkan.1.dylib" // TODO: libvulkan.dylib?\\n#    endif',
+)
+
+patch(
+    'Creation/Creation.cpp',
+    'RANIM_IOS_DIRECT_MOLTENVK',
+    '#    ifdef __APPLE__\\n    std::array<const char*, 2> instanceExtensions = {{"VK_KHR_get_physical_device_properties2", VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME}};\\n\\n    instanceCreateInfo.enabledExtensionCount = (uint32_t)instanceExtensions.size();\\n    instanceCreateInfo.ppEnabledExtensionNames = instanceExtensions.data();\\n    instanceCreateInfo.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;\\n#    endif',
+    '#    ifdef __APPLE__\\n    // RANIM_IOS_DIRECT_MOLTENVK: direct MoltenVK ICD on iOS does not expose loader-only VK_KHR_portability_enumeration.\\n#        if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE\\n    std::array<const char*, 1> instanceExtensions = {{"VK_KHR_get_physical_device_properties2"}};\\n    instanceCreateInfo.enabledExtensionCount = (uint32_t)instanceExtensions.size();\\n    instanceCreateInfo.ppEnabledExtensionNames = instanceExtensions.data();\\n#        else\\n    std::array<const char*, 2> instanceExtensions = {{"VK_KHR_get_physical_device_properties2", VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME}};\\n    instanceCreateInfo.enabledExtensionCount = (uint32_t)instanceExtensions.size();\\n    instanceCreateInfo.ppEnabledExtensionNames = instanceExtensions.data();\\n    instanceCreateInfo.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;\\n#        endif\\n#    endif',
+)
+
+patch(
+    'VK/DeviceVK.hpp',
+    'RANIM_IOS_PORTABILITY_GUARD_1',
+    '#ifdef __APPLE__\\n    // Mandatory\\n    desiredInstanceExts.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);\\n    desiredInstanceExts.push_back(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);\\n#endif',
+    '#ifdef __APPLE__\\n    // RANIM_IOS_PORTABILITY_GUARD_1: only enable portability enumeration when advertised (Vulkan Loader vs direct MoltenVK).\\n    if (IsExtensionSupported(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME, supportedExts))\\n        desiredInstanceExts.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);\\n    desiredInstanceExts.push_back(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);\\n#endif',
+)
+
+patch(
+    'VK/DeviceVK.hpp',
+    'RANIM_IOS_PORTABILITY_GUARD_2',
+    '#ifdef __APPLE__\\n    instanceCreateInfo.flags = (VkInstanceCreateFlags)VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR,\\n#endif',
+    '#ifdef __APPLE__\\n    // RANIM_IOS_PORTABILITY_GUARD_2\\n    if (IsExtensionSupported(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME, desiredInstanceExts))\\n        instanceCreateInfo.flags = (VkInstanceCreateFlags)VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;\\n#endif',
+)
+"""
+    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", host, "python3 -"]
+    res = subprocess.run(cmd, input=py, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"Remote NRI iOS patch failed (exit {res.returncode})")
 
 
 def detect_remote_env(host: str, cfg: dict) -> tuple[str, str, str]:
@@ -211,6 +288,7 @@ def main():
     parser.add_argument("--file-server", default="", help="Override default PC File Server URL embedded in App")
     parser.add_argument("--no-launch", action="store_true", help="Build & install only; do not launch with console")
     parser.add_argument("--build-only", action="store_true", help="Configure & build .app only; skip install/launch")
+    parser.add_argument("--unsigned", action="store_true", help="Pass CODE_SIGNING_ALLOWED=NO (verify compile/link over SSH without keychain unlock)")
     args = parser.parse_args()
 
     # 1. Optional Windows cook
@@ -227,7 +305,8 @@ def main():
     # 2. Check whether remote Packages/ already exists
     need_packages = args.sync_packages
     if not need_packages:
-        chk = ssh_run(args.host, f"test -d {args.remote_dir}/Packages/SDL && test -d {args.remote_dir}/Packages/NRI", check=False)
+        q_remote = quote_remote_path(args.remote_dir)
+        chk = ssh_run(args.host, f"test -d {q_remote}/Packages/SDL && test -d {q_remote}/Packages/NRI", check=False)
         if chk.returncode != 0:
             need_packages = True
 
@@ -249,7 +328,7 @@ def main():
         raise RuntimeError("Could not locate iOS MoltenVK.xcframework on Mac mini.")
 
     pc_ip = detect_pc_lan_ip(args.host)
-    port = cfg.get("fileServerPort", 18080)
+    port = cfg.get("fileServerPort", 8765)
     file_server_url = args.file_server or f"http://{pc_ip}:{port}"
     print(f"[CFG] Default PC File Server URL: {file_server_url}", flush=True)
 
@@ -262,44 +341,47 @@ def main():
     vulkan_lib = f"{molten}/ios-arm64/MoltenVK.framework/MoltenVK"
 
     # 4. Remote CMake Xcode generation + xcodebuild
+    q_remote_dir = quote_remote_path(args.remote_dir)
     cmake_cmd = (
-        f"cd {args.remote_dir} && "
+        f"cd {q_remote_dir} && "
         f"cmake -S . -B build-ios -G Xcode "
         f"-DCMAKE_SYSTEM_NAME=iOS "
         f"-DCMAKE_OSX_ARCHITECTURES=arm64 "
         f"-DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 "
-        f"-DVulkan_INCLUDE_DIR='{vulkan_inc}' "
-        f"-DVulkan_LIBRARY='{vulkan_lib}' "
-        f"-DRANIM_MOLTENVK_XCFRAMEWORK='{molten}' "
-        f"-DRANIM_IOS_BUNDLE_ID='{args.bundle_id}' "
-        f"-DRANIM_IOS_TEAM_ID='{team_id}' "
-        f"-DRANIM_IOS_PROVISIONING_PROFILE='{prov_profile}' "
-        f"-DRANIM_DEFAULT_FILE_SERVER_URL='{file_server_url}' "
-        f"-DRANIM_IOS_MOBILE_BUNDLE_PATH={args.remote_dir}/_MobileBundle"
+        f"-DVulkan_INCLUDE_DIR={shlex.quote(vulkan_inc)} "
+        f"-DVulkan_LIBRARY={shlex.quote(vulkan_lib)} "
+        f"-DRANIM_MOLTENVK_XCFRAMEWORK={shlex.quote(molten)} "
+        f"-DRANIM_IOS_BUNDLE_ID={shlex.quote(args.bundle_id)} "
+        f"-DRANIM_IOS_TEAM_ID={shlex.quote(team_id)} "
+        f"-DRANIM_IOS_PROVISIONING_PROFILE={shlex.quote(prov_profile)} "
+        f"-DRANIM_DEFAULT_FILE_SERVER_URL={shlex.quote(file_server_url)} "
+        f"-DRANIM_IOS_MOBILE_BUNDLE_PATH=\"$PWD/_MobileBundle\""
     )
     print("[CMAKE] Generating iOS .xcodeproj on Mac mini ...", flush=True)
     ssh_run(args.host, cmake_cmd)
 
-    dest = f"id={device_id}" if device_id else "generic/platform=iOS"
-    prov_flag = "" if prov_profile else "-allowProvisioningUpdates "
+    dest = "generic/platform=iOS" if args.unsigned else (f"id={device_id}" if device_id else "generic/platform=iOS")
+    prov_flag = "" if (prov_profile or args.unsigned) else "-allowProvisioningUpdates "
+    sign_flags = "CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO " if args.unsigned else ""
     keychain_path = cfg.get("keychainPath", "~/Library/Keychains/login.keychain-db")
-    keychain_pass = os.environ.get("RANIM_MAC_KEYCHAIN_PASS") or cfg.get("keychainPassword", "")
+    keychain_pass = read_keychain_password(cfg)
     unlock_prefix = ""
-    if keychain_pass:
-        # Unlock the keychain inside the same SSH audit session (standard macOS CI pattern; never echo password).
-        esc_pass = keychain_pass.replace("'", "'\"'\"'")
-        unlock_prefix = f"security unlock-keychain -p '{esc_pass}' {keychain_path} && "
+    stdin_payload = None
+    if keychain_pass and not args.unsigned:
+        # Feed keychain password via SSH stdin (never appears in local/remote argv or exception logs).
+        unlock_prefix = f'IFS= read -r _kp && security unlock-keychain -p "$_kp" {quote_remote_path(keychain_path)} && unset _kp && '
+        stdin_payload = keychain_pass + "\n"
     xcode_cmd = (
-        f"cd {args.remote_dir} && "
+        f"cd {q_remote_dir} && "
         f"{unlock_prefix}"
         f"xcodebuild -project build-ios/RAnimation.xcodeproj "
         f"-scheme SkeletalAnimMobile "
-        f"-configuration {args.config} "
-        f"-destination '{dest}' "
-        f"{prov_flag}build"
+        f"-configuration {shlex.quote(args.config)} "
+        f"-destination {shlex.quote(dest)} "
+        f"{prov_flag}{sign_flags}build"
     )
     print(f"[XCODE] Building & signing SkeletalAnimMobile ({args.config}, dest={dest}) ...", flush=True)
-    ssh_run(args.host, xcode_cmd)
+    ssh_run(args.host, xcode_cmd, stdin_text=stdin_payload)
 
     if args.build_only:
         print("[DONE] Build succeeded (--build-only).")
@@ -310,13 +392,13 @@ def main():
 
     app_path = f"{args.remote_dir}/build-ios/Samples/SkeletalAnimMobile/{args.config}-iphoneos/SkeletalAnimMobile.app"
     print(f"[INSTALL] Installing {app_path} to iPhone ({device_id}) ...", flush=True)
-    ssh_run(args.host, f"xcrun devicectl device install app --device {device_id} {app_path}")
+    ssh_run(args.host, f"xcrun devicectl device install app --device {shlex.quote(device_id)} {quote_remote_path(app_path)}")
 
     if not args.no_launch:
         print(f"[LAUNCH] Starting {args.bundle_id} with live console (Ctrl+C to detach) ...", flush=True)
         ssh_run(
             args.host,
-            f"xcrun devicectl device process launch --device {device_id} --console --terminate-existing {args.bundle_id}",
+            f"xcrun devicectl device process launch --device {shlex.quote(device_id)} --console --terminate-existing {shlex.quote(args.bundle_id)}",
             check=False,
         )
 

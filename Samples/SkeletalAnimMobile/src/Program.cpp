@@ -5,11 +5,9 @@
 
 #include <fmt/base.h>
 
-#if defined(__APPLE__)
-#    include <TargetConditionals.h>
-#endif
+#include <Platform/PlatformConfig.h>
 
-#if defined(__APPLE__) && TARGET_OS_IOS
+#if RANIM_PLATFORM_IOS
 #    define SDL_MAIN_USE_CALLBACKS 1
 #    include <SDL3/SDL.h>
 #    include <SDL3/SDL_main.h>
@@ -26,7 +24,7 @@
 
 using namespace RAnimation;
 
-#if defined(__APPLE__) && TARGET_OS_IOS
+#if RANIM_PLATFORM_IOS
 
 struct MobileAppHolder
 {
@@ -156,6 +154,10 @@ int main(int argc, char* argv[])
         else if (arg == "--view")
         {
             smoke.viewMode = true;
+        }
+        else if (arg == "--mobile-ui")
+        {
+            smoke.mobileUi = true;
         }
         else if (arg == "--no-collision")
         {

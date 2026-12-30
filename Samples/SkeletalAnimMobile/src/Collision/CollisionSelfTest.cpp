@@ -418,8 +418,8 @@ namespace RAnimation
 
             world.Shutdown();
 
-            // Verify exported Contact_Lab & Tideworks USD LOD VariantSet loading.
-            const std::string labUsd = ASSETS_SRC_DIR "/SkeletalAnimIK/environments/contact_lab/Contact_Lab.static.usda";
+            // Verify exported Contact_Lab & Tideworks LOD VariantSet loading via VFS.
+            const std::string labUsd = "environments/contact_lab/Contact_Lab.rmodel";
             const std::vector<std::string> labLods = QueryUsdLodVariants(labUsd);
             Check(labLods.size() == 3 && labLods[0] == "LOD0" && labLods[1] == "LOD1" && labLods[2] == "LOD2",
                   "Contact_Lab exposes LOD0/LOD1/LOD2 variants");
@@ -433,7 +433,7 @@ namespace RAnimation
                               m1.indices.size() / 3,
                               m2.indices.size() / 3));
 
-            const std::string tideUsd = ASSETS_SRC_DIR "/SkeletalAnimIK/environments/tideworks/Tideworks.static.usda";
+            const std::string tideUsd = "environments/tideworks/Tideworks.rmodel";
             const std::vector<std::string> tideLods = QueryUsdLodVariants(tideUsd);
             Check(tideLods.size() == 3 && tideLods[0] == "LOD0" && tideLods[1] == "LOD1" && tideLods[2] == "LOD2",
                   "Tideworks exposes LOD0/LOD1/LOD2 variants");
@@ -663,6 +663,244 @@ namespace RAnimation
                                   swLowCeil.steppedUp, swLowCeil.hitWall, swLowCeil.endFootPos.z));
             }
 
+            // Low-speed / 120 FPS Step-Up regression (mobile_replay Station01_Stairs top lip + un-ramped 0.18 m step):
+            // Walking slowly (0.55 m/s at 120 Hz -> 4.6 mm/frame) up a 28.89-deg StairRamp into a 0.97 m top landing,
+            // OR across a flat floor onto an un-ramped 0.18 m vertical step, must NEVER stall in place.
+            {
+                StaticMeshDesc stairMesh;
+                auto addQ = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d)
+                {
+                    const uint32_t base = static_cast<uint32_t>(stairMesh.vertices.size());
+                    stairMesh.vertices.insert(stairMesh.vertices.end(), {a, b, c, d});
+                    stairMesh.indices.insert(stairMesh.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+                };
+                // Floor Y = 0, Station01-like 6 concrete stair steps tangent beneath COL_StairRamp_01 + top landing at Y = 0.97
+                addQ({-2, 0, 8}, {2, 0, 8}, {2, 0, -2}, {-2, 0, -2});
+                for (int si = 0; si < 5; ++si)
+                {
+                    const float zFront = 6.377f - static_cast<float>(si) * 0.29f;
+                    const float zBack = zFront - 0.29f;
+                    const float yBot = static_cast<float>(si) * 0.16f;
+                    const float yTop = yBot + 0.16f;
+                    addQ({-1, yBot, zFront}, {1, yBot, zFront}, {1, yTop, zFront}, {-1, yTop, zFront});
+                    addQ({-1, yTop, zFront}, {1, yTop, zFront}, {1, yTop, zBack}, {-1, yTop, zBack});
+                }
+                addQ({-1, 0, 4.927f}, {1, 0, 4.927f}, {1, 0.97f, 4.927f}, {-1, 0.97f, 4.927f});
+                addQ({-1, 0.97f, 4.927f}, {1, 0.97f, 4.927f}, {1, 0.97f, 2.0f}, {-1, 0.97f, 2.0f});
+                // Un-ramped 0.18 m vertical step at X in [3..5], Z = -0.60
+                addQ({3, 0, 2}, {5, 0, 2}, {5, 0, -2}, {3, 0, -2});
+                addQ({3, 0, -0.60f}, {5, 0, -0.60f}, {5, 0.18f, -0.60f}, {3, 0.18f, -0.60f});
+                addQ({3, 0.18f, -0.60f}, {5, 0.18f, -0.60f}, {5, 0.18f, -2.0f}, {3, 0.18f, -2.0f});
+
+                // Exact Contact_Lab COL_StairRamp_01 angle (28.8866 deg) shifted to X = 0
+                StaticBoxDesc ramp01;
+                ramp01.center = glm::vec3(0.0f, 0.463235f, 5.79744f);
+                ramp01.halfExtents = glm::vec3(0.8f, 0.03f, 0.99363f);
+                ramp01.rotation = glm::angleAxis(glm::radians(28.886581f), glm::vec3(1.0f, 0.0f, 0.0f));
+                ramp01.isRamp = true;
+
+                Check(world.SetStaticScene(std::span<const StaticBoxDesc>(&ramp01, 1),
+                                           std::span<const StaticMeshDesc>(&stairMesh, 1),
+                                           error),
+                      "Low-speed Step-Up regression: set stair/ramp mesh: " + error);
+
+                // Simulate 120 FPS slow walk (0.55 m/s -> 4.58 mm/frame) from Station01 ramp top edge (z=5.012, y=0.931)
+                glm::vec3 pos(0.0f, 0.931f, 5.012f);
+                const float dt120 = 1.0f / 120.0f;
+                const glm::vec3 stepDelta(0.0f, 0.0f, -0.55f * dt120);
+                for (int f = 0; f < 180; ++f)
+                {
+                    CapsuleSweepResult sw;
+                    world.CapsuleSweepMove(pos, stepDelta, 0.30f, 1.75f, 0.35f, 45.0f, /*grounded=*/true, sw);
+                    TerrainRayHit gh;
+                    if (world.QueryGroundSupport({sw.endFootPos.x, std::max(pos.y + 0.37f, sw.endFootPos.y + 0.10f), sw.endFootPos.z},
+                                                 {sw.endFootPos.x, pos.y - 0.35f, sw.endFootPos.z},
+                                                 45.0f,
+                                                 gh,
+                                                 /*includeRamps=*/true))
+                    {
+                        pos = glm::vec3(sw.endFootPos.x, sw.steppedUp ? std::max(gh.point.y, sw.endFootPos.y) : gh.point.y, sw.endFootPos.z);
+                    }
+                    else
+                    {
+                        pos = sw.endFootPos;
+                    }
+                }
+                Check(pos.z < 4.35f && std::fabs(pos.y - 0.97f) < 0.02f,
+                      fmt::format("Low-speed 120 FPS ramp-to-landing Step-Up succeeds (z={:.3f}, y={:.3f})", pos.z, pos.y));
+
+                // Smoothness regression: walking slowly (0.55 m/s at 120 FPS) all the way UP and DOWN
+                // the 6 concrete stair steps underneath COL_StairRamp_01 must maintain steady speed
+                // (no Step-0 downhill push stuttering on every stair nose).
+                {
+                    glm::vec3 climbPos(0.0f, 0.0f, 6.80f);
+                    float minUpRatio = 10.0f;
+                    float maxUpRatio = 0.0f;
+                    const float expectedDz = 0.55f * dt120;
+                    for (int f = 0; f < 560; ++f)
+                    {
+                        const glm::vec3 prev = climbPos;
+                        CapsuleSweepResult sw;
+                        world.CapsuleSweepMove(climbPos, stepDelta, 0.30f, 1.75f, 0.35f, 45.0f, /*grounded=*/true, sw);
+                        TerrainRayHit gh;
+                        if (world.QueryGroundSupport({sw.endFootPos.x, std::max(climbPos.y + 0.37f, sw.endFootPos.y + 0.10f), sw.endFootPos.z},
+                                                     {sw.endFootPos.x, climbPos.y - 0.35f, sw.endFootPos.z},
+                                                     45.0f,
+                                                     gh,
+                                                     /*includeRamps=*/true))
+                        {
+                            climbPos = glm::vec3(sw.endFootPos.x, sw.steppedUp ? std::max(gh.point.y, sw.endFootPos.y) : gh.point.y, sw.endFootPos.z);
+                        }
+                        else
+                        {
+                            climbPos = sw.endFootPos;
+                        }
+                        const float ratio = std::fabs(climbPos.z - prev.z) / expectedDz;
+                        minUpRatio = std::min(minUpRatio, ratio);
+                        maxUpRatio = std::max(maxUpRatio, ratio);
+                    }
+                    Check(climbPos.z < 4.35f && std::fabs(climbPos.y - 0.97f) < 0.02f && minUpRatio > 0.95f && maxUpRatio < 1.05f,
+                          fmt::format("120 FPS slow stair climb is stutter-free (z={:.3f}, y={:.3f}, v/des=[{:.3f},{:.3f}])",
+                                      climbPos.z, climbPos.y, minUpRatio, maxUpRatio));
+
+                    glm::vec3 descPos(0.0f, 0.97f, 4.70f);
+                    const glm::vec3 downDelta(0.0f, 0.0f, 0.55f * dt120);
+                    float minDownRatio = 10.0f;
+                    float maxDownRatio = 0.0f;
+                    for (int f = 0; f < 560; ++f)
+                    {
+                        const glm::vec3 prev = descPos;
+                        CapsuleSweepResult sw;
+                        world.CapsuleSweepMove(descPos, downDelta, 0.30f, 1.75f, 0.35f, 45.0f, /*grounded=*/true, sw);
+                        TerrainRayHit gh;
+                        if (world.QueryGroundSupport({sw.endFootPos.x, std::max(descPos.y + 0.37f, sw.endFootPos.y + 0.10f), sw.endFootPos.z},
+                                                     {sw.endFootPos.x, descPos.y - 0.35f, sw.endFootPos.z},
+                                                     45.0f,
+                                                     gh,
+                                                     /*includeRamps=*/true))
+                        {
+                            descPos = glm::vec3(sw.endFootPos.x, sw.steppedUp ? std::max(gh.point.y, sw.endFootPos.y) : gh.point.y, sw.endFootPos.z);
+                        }
+                        else
+                        {
+                            descPos = sw.endFootPos;
+                        }
+                        const float ratio = std::fabs(descPos.z - prev.z) / expectedDz;
+                        minDownRatio = std::min(minDownRatio, ratio);
+                        maxDownRatio = std::max(maxDownRatio, ratio);
+                    }
+                    Check(descPos.z > 7.10f && std::fabs(descPos.y) < 0.02f && minDownRatio > 0.95f && maxDownRatio < 1.05f,
+                          fmt::format("120 FPS slow stair descent is surge-free (z={:.3f}, y={:.3f}, v/des=[{:.3f},{:.3f}])",
+                                      descPos.z, descPos.y, minDownRatio, maxDownRatio));
+                }
+
+                // Simulate 120 FPS slow walk (0.55 m/s) across flat floor onto un-ramped 0.18 m step
+                glm::vec3 flatPos(4.0f, 0.0f, -0.25f);
+                for (int f = 0; f < 220; ++f)
+                {
+                    CapsuleSweepResult sw;
+                    world.CapsuleSweepMove(flatPos, stepDelta, 0.30f, 1.75f, 0.35f, 45.0f, /*grounded=*/true, sw);
+                    TerrainRayHit gh;
+                    if (world.QueryGroundSupport({sw.endFootPos.x, std::max(flatPos.y + 0.37f, sw.endFootPos.y + 0.10f), sw.endFootPos.z},
+                                                 {sw.endFootPos.x, flatPos.y - 0.35f, sw.endFootPos.z},
+                                                 45.0f,
+                                                 gh,
+                                                 /*includeRamps=*/true))
+                    {
+                        flatPos = glm::vec3(sw.endFootPos.x, sw.steppedUp ? std::max(gh.point.y, sw.endFootPos.y) : gh.point.y, sw.endFootPos.z);
+                    }
+                    else
+                    {
+                        flatPos = sw.endFootPos;
+                    }
+                }
+                Check(flatPos.z < -0.80f && std::fabs(flatPos.y - 0.18f) < 0.02f,
+                      fmt::format("Low-speed 120 FPS flat-floor 0.18m vertical Step-Up succeeds (z={:.3f}, y={:.3f})",
+                                  flatPos.z, flatPos.y));
+
+                // Review P1 regressions:
+                // (a) Walking DOWN off a 0.18 m step must NOT coyote-hover once center leaves the tread.
+                {
+                    glm::vec3 dropPos(4.0f, 0.18f, -0.64f);
+                    const glm::vec3 downStepDelta(0.0f, 0.0f, 0.55f * dt120);
+                    float yAfterEdge = 0.18f;
+                    for (int f = 0; f < 30; ++f)
+                    {
+                        CapsuleSweepResult sw;
+                        world.CapsuleSweepMove(dropPos, downStepDelta, 0.30f, 1.75f, 0.35f, 45.0f, /*grounded=*/true, sw);
+                        TerrainRayHit gh;
+                        if (world.QueryGroundSupport({sw.endFootPos.x, std::max(dropPos.y + 0.37f, sw.endFootPos.y + 0.10f), sw.endFootPos.z},
+                                                     {sw.endFootPos.x, dropPos.y - 0.35f, sw.endFootPos.z},
+                                                     45.0f,
+                                                     gh,
+                                                     /*includeRamps=*/true))
+                        {
+                            dropPos = glm::vec3(sw.endFootPos.x, sw.steppedUp ? std::max(gh.point.y, sw.endFootPos.y) : gh.point.y, sw.endFootPos.z);
+                        }
+                        if (dropPos.z > -0.58f)
+                        {
+                            yAfterEdge = dropPos.y;
+                            break;
+                        }
+                    }
+                    Check(dropPos.z > -0.58f && yAfterEdge < 0.02f,
+                          fmt::format("P1 regression: walking down off 0.18m step drops cleanly without coyote hover (z={:.3f}, y={:.3f})",
+                                      dropPos.z, yAfterEdge));
+                }
+
+                // (b) Sliding diagonally along a vertical side wall on flat ground must NOT elevator-climb,
+                // and stepping into a 0.20 m step under a 1.80 m low ceiling while hugging that side wall must stay blocked.
+                {
+                    StaticMeshDesc wallCeilMesh;
+                    auto addWC = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d)
+                    {
+                        const uint32_t base = static_cast<uint32_t>(wallCeilMesh.vertices.size());
+                        wallCeilMesh.vertices.insert(wallCeilMesh.vertices.end(), {a, b, c, d});
+                        wallCeilMesh.indices.insert(wallCeilMesh.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+                    };
+                    // Floor Y = 0
+                    addWC({-2, 0, 2}, {2, 0, 2}, {2, 0, -2}, {-2, 0, -2});
+                    // Vertical side wall at X = -0.30 (facing +X)
+                    addWC({-0.30f, 0, -2}, {-0.30f, 0, 2}, {-0.30f, 2.2f, 2}, {-0.30f, 2.2f, -2});
+                    // 0.20 m step at Z = -0.60
+                    addWC({-0.30f, 0, -0.60f}, {2, 0, -0.60f}, {2, 0.20f, -0.60f}, {-0.30f, 0.20f, -0.60f});
+                    addWC({-0.30f, 0.20f, -0.60f}, {2, 0.20f, -0.60f}, {2, 0.20f, -2}, {-0.30f, 0.20f, -2});
+                    // Low ceiling at Y = 1.80 (facing -Y)
+                    addWC({-0.30f, 1.80f, -2}, {2, 1.80f, -2}, {2, 1.80f, 2}, {-0.30f, 1.80f, 2});
+
+                    Check(world.SetStaticScene({}, std::span<const StaticMeshDesc>(&wallCeilMesh, 1), error),
+                          "P1 regression: set side-wall + low-ceiling mesh: " + error);
+
+                    glm::vec3 slidePos(0.0f, 0.0f, 1.20f);
+                    float maxSlideY = 0.0f;
+                    for (int f = 0; f < 60; ++f)
+                    {
+                        CapsuleSweepResult sw;
+                        world.CapsuleSweepMove(slidePos, glm::vec3(-0.01f, 0.0f, -0.01f), 0.30f, 1.75f, 0.35f, 45.0f, /*grounded=*/true, sw);
+                        TerrainRayHit gh;
+                        if (world.QueryGroundSupport({sw.endFootPos.x, std::max(slidePos.y + 0.37f, sw.endFootPos.y + 0.10f), sw.endFootPos.z},
+                                                     {sw.endFootPos.x, slidePos.y - 0.35f, sw.endFootPos.z},
+                                                     45.0f,
+                                                     gh,
+                                                     /*includeRamps=*/true))
+                        {
+                            slidePos = glm::vec3(sw.endFootPos.x, sw.steppedUp ? std::max(gh.point.y, sw.endFootPos.y) : gh.point.y, sw.endFootPos.z);
+                        }
+                        maxSlideY = std::max(maxSlideY, slidePos.y);
+                    }
+                    Check(maxSlideY < 0.005f && slidePos.z < 0.70f,
+                          fmt::format("P1 regression: flat-ground wall sliding does not elevator-climb (z={:.3f}, maxY={:.4f})",
+                                      slidePos.z, maxSlideY));
+
+                    CapsuleSweepResult swWallLowCeil;
+                    world.CapsuleSweepMove(glm::vec3(0.0f, 0.0f, -0.25f), glm::vec3(-0.02f, 0.0f, -0.30f),
+                                           0.30f, 1.75f, 0.35f, 45.0f, /*grounded=*/true, swWallLowCeil);
+                    Check(!swWallLowCeil.steppedUp && swWallLowCeil.hitWall,
+                          fmt::format("P1 regression: wall-hugging Step-Up stays blocked under low ceiling (steppedUp={}, hitWall={}, z={:.3f})",
+                                      swWallLowCeil.steppedUp, swWallLowCeil.hitWall, swWallLowCeil.endFootPos.z));
+                }
+            }
+
             // Station 05 PerBone wall-contact regression: hand_r touching a static wall must NOT shove
             // the character's locomotion root away from the wall, while pelvis still blocks walls cleanly.
             {
@@ -770,7 +1008,7 @@ namespace RAnimation
             dummyScene.miModelInstances.push_back(inst);
 
             CharacterController ctrl;
-            Check(ctrl.Init(ASSETS_SRC_DIR "/SkeletalAnimIK", error), "KCC slope test: controller init: " + error);
+            Check(ctrl.Init("", error), "KCC slope test: controller init: " + error);
             Check(ctrl.Attach(inst, error), "KCC slope test: controller attach: " + error);
             const TerrainQuery tq = makeTerrainQuery(45.0f, 0.35f);
 
@@ -912,7 +1150,7 @@ namespace RAnimation
 
             // 2) Exact Contact_Lab Station 03 regression (my_replay.replay.json coordinates on 49.13-deg Face #68).
             {
-                const std::string labUsd = ASSETS_SRC_DIR "/SkeletalAnimIK/environments/contact_lab/Contact_Lab.static.usda";
+                const std::string labUsd = "environments/contact_lab/Contact_Lab.rmodel";
                 UsdCollisionMesh labMesh;
                 Check(LoadUsdCollisionMesh(labUsd, "LOD0", labMesh), "KCC St03 regression: load Contact_Lab LOD0 mesh");
                 StaticMeshDesc labDesc;

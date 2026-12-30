@@ -68,7 +68,7 @@ namespace RAnimation
         bool FileExists(const std::string& pathOrLogical);
 
         // Resolves a writable file path under the sandbox writable root (creates parent directories).
-        std::string ResolveWritablePath(const std::string& relativePath) const;
+        std::string ResolveWritablePath(const std::string& relativePath);
 
         // Remote File Server controls.
         void SetRemoteServer(const std::string& url, bool enabled);
@@ -84,11 +84,31 @@ namespace RAnimation
                                  std::string& outMessage,
                                  int timeoutMs = 5000);
 
-        const RemoteSyncStatus& GetRemoteStatus() const { return mRemoteStatus; }
-        const MobileFormat::MobileManifest& GetActiveManifest() const { return mActiveManifest; }
-        const std::string& BundleRoot() const { return mBundleRoot; }
-        const std::string& CacheRoot() const { return mCacheRoot; }
-        const std::string& WritableRoot() const { return mWritableRoot; }
+        RemoteSyncStatus GetRemoteStatus() const
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            return mRemoteStatus;
+        }
+        MobileFormat::MobileManifest GetActiveManifest() const
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            return mActiveManifest;
+        }
+        std::string BundleRoot() const
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            return mBundleRoot;
+        }
+        std::string CacheRoot() const
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            return mCacheRoot;
+        }
+        std::string WritableRoot() const
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            return mWritableRoot;
+        }
 
     private:
         AssetVFS() = default;

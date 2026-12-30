@@ -5,5 +5,5 @@
   "teamId": "",
   "deviceId": "",
   "moltenVkPath": "",
-  "fileServerPort": 18080
+  "fileServerPort": 8765
 }

@@ -45,10 +45,15 @@ namespace RAnimation
                     req.HTTPBody = [NSData dataWithBytes:bodyData length:bodySize];
                 }
 
-                NSURLSessionConfiguration* cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-                cfg.timeoutIntervalForRequest = timeoutSec;
-                cfg.timeoutIntervalForResource = timeoutSec * 4.0;
-                NSURLSession* session = [NSURLSession sessionWithConfiguration:cfg];
+                static NSURLSession* sharedSession = nil;
+                static dispatch_once_t onceToken;
+                dispatch_once(&onceToken, ^{
+                    NSURLSessionConfiguration* cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+                    cfg.HTTPMaximumConnectionsPerHost = 4;
+                    cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+                    cfg.URLCache = nil;
+                    sharedSession = [NSURLSession sessionWithConfiguration:cfg];
+                });
 
                 dispatch_semaphore_t sem = dispatch_semaphore_create(0);
                 __block NSData* respData = nil;
@@ -56,16 +61,22 @@ namespace RAnimation
                 __block NSError* respErr = nil;
 
                 NSURLSessionDataTask* task =
-                        [session dataTaskWithRequest:req
-                                   completionHandler:^(NSData* data, NSURLResponse* response, NSError* error) {
-                                       respData = data;
-                                       respObj = response;
-                                       respErr = error;
-                                       dispatch_semaphore_signal(sem);
-                                   }];
+                        [sharedSession dataTaskWithRequest:req
+                                         completionHandler:^(NSData* data, NSURLResponse* response, NSError* error) {
+                                             respData = data;
+                                             respObj = response;
+                                             respErr = error;
+                                             dispatch_semaphore_signal(sem);
+                                         }];
                 [task resume];
-                dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
-                [session finishTasksAndInvalidate];
+                const int64_t waitNs = static_cast<int64_t>((timeoutSec + 1.0) * static_cast<double>(NSEC_PER_SEC));
+                const long timedOut = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, waitNs));
+                if (timedOut != 0)
+                {
+                    [task cancel];
+                    outError = "HTTP request timed out";
+                    return false;
+                }
 
                 if (respErr != nil)
                 {

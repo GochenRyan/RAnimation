@@ -7,13 +7,10 @@
 #include <filesystem>
 
 #include <Platform/AssetVFS.h>
+#include <Platform/PlatformConfig.h>
 #include <Platform/SDL/SDLInputConverter.h>
 #include <Platform/SDL/SDLPlatform.h>
 #include <Platform/SDL/SDLWindow.h>
-
-#if defined(__APPLE__)
-#    include <TargetConditionals.h>
-#endif
 
 namespace
 {
@@ -32,7 +29,7 @@ void SDLPlatform::configureVfsRoots()
     std::string cacheRoot;
     std::string writableRoot;
 
-#if defined(__APPLE__) && TARGET_OS_IOS
+#if RANIM_PLATFORM_IOS
     if (const char* base = SDL_GetBasePath())
     {
         bundleRoot = (std::filesystem::path(base) / "MobileBundle").generic_string();
@@ -54,8 +51,6 @@ void SDLPlatform::configureVfsRoots()
     std::filesystem::path bundle = "_MobileBundle";
 #    ifdef RANIM_MOBILE_BUNDLE_DIR
     bundle = std::filesystem::path(RANIM_MOBILE_BUNDLE_DIR);
-#    elif defined(ASSETS_SRC_DIR)
-    bundle = std::filesystem::path(ASSETS_SRC_DIR).parent_path() / "_MobileBundle";
 #    endif
     bundleRoot = bundle.lexically_normal().generic_string();
     cacheRoot = (bundle / "_Cache").lexically_normal().generic_string();
@@ -75,10 +70,11 @@ bool SDLPlatform::Initialize()
     if (m_initialized)
         return true;
 
-    // On iOS, keep touch and mouse distinct so our multi-touch overlay does not conflict with ImGui mouse emulation.
-#if defined(__APPLE__) && TARGET_OS_IOS
+    // Configure iOS landscape orientation lock, home-indicator auto-hide, and 60Hz initial callback pacing.
+#if RANIM_PLATFORM_IOS
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "1");
+    SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, "60");
 #endif
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMEPAD))
@@ -186,7 +182,7 @@ IWindow* SDLPlatform::CreateWindow(const WindowDesc& desc)
     if (desc.maximized)
         flags |= SDL_WINDOW_MAXIMIZED;
 
-#if defined(__APPLE__) && TARGET_OS_IOS
+#if RANIM_PLATFORM_IOS
     flags |= SDL_WINDOW_FULLSCREEN | SDL_WINDOW_METAL;
 #endif
 
@@ -210,7 +206,25 @@ void SDLPlatform::ProcessEvent(const SDL_Event& e)
 {
     if (ImGui::GetCurrentContext() != nullptr)
     {
-        ImGui_ImplSDL3_ProcessEvent(&e);
+        // NRI's CmdDrawImgui renders in 1:1 framebuffer pixel coordinates; scale logical SDL pointer coordinates
+        // to framebuffer pixels so ImGui hit-testing matches the Retina/scaled swapchain exactly.
+        SDL_Event imguiEvent = e;
+        if (m_uiScaleX != 1.0f || m_uiScaleY != 1.0f)
+        {
+            if (imguiEvent.type == SDL_EVENT_MOUSE_MOTION)
+            {
+                imguiEvent.motion.x *= m_uiScaleX;
+                imguiEvent.motion.y *= m_uiScaleY;
+                imguiEvent.motion.xrel *= m_uiScaleX;
+                imguiEvent.motion.yrel *= m_uiScaleY;
+            }
+            else if (imguiEvent.type == SDL_EVENT_MOUSE_BUTTON_DOWN || imguiEvent.type == SDL_EVENT_MOUSE_BUTTON_UP)
+            {
+                imguiEvent.button.x *= m_uiScaleX;
+                imguiEvent.button.y *= m_uiScaleY;
+            }
+        }
+        ImGui_ImplSDL3_ProcessEvent(&imguiEvent);
     }
 
     switch (e.type)

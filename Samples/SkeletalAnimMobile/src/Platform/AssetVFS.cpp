@@ -134,15 +134,18 @@ namespace RAnimation
         mWritableRoot = ToForwardSlashes(writableRoot);
         mInitialized = true;
 
-        if (!remoteServerUrl.empty())
+        if (mRemoteStatus.serverUrl.empty())
         {
-            mRemoteStatus.serverUrl = TrimTrailingSlash(remoteServerUrl);
-            mRemoteStatus.enabled = true;
-        }
-        else if (const char* envUrl = std::getenv("RANIM_FILE_SERVER"); envUrl != nullptr && envUrl[0] != '\0')
-        {
-            mRemoteStatus.serverUrl = TrimTrailingSlash(envUrl);
-            mRemoteStatus.enabled = true;
+            if (!remoteServerUrl.empty())
+            {
+                mRemoteStatus.serverUrl = TrimTrailingSlash(remoteServerUrl);
+                mRemoteStatus.enabled = true;
+            }
+            else if (const char* envUrl = std::getenv("RANIM_FILE_SERVER"); envUrl != nullptr && envUrl[0] != '\0')
+            {
+                mRemoteStatus.serverUrl = TrimTrailingSlash(envUrl);
+                mRemoteStatus.enabled = true;
+            }
         }
 
         loadLocalManifestsLocked();
@@ -159,8 +162,6 @@ namespace RAnimation
         std::filesystem::path bundle = "_MobileBundle";
 #ifdef RANIM_MOBILE_BUNDLE_DIR
         bundle = std::filesystem::path(RANIM_MOBILE_BUNDLE_DIR);
-#elif defined(ASSETS_SRC_DIR)
-        bundle = std::filesystem::path(ASSETS_SRC_DIR).parent_path() / "_MobileBundle";
 #endif
         mBundleRoot = ToForwardSlashes(bundle.lexically_normal().generic_string());
         mCacheRoot = ToForwardSlashes((bundle / "_Cache").lexically_normal().generic_string());
@@ -272,7 +273,19 @@ namespace RAnimation
         {
             s.erase(s.begin());
         }
-        return s;
+
+        // Normalize and strip any leading '..' segments so logical paths cannot escape VFS roots.
+        std::filesystem::path clean;
+        for (const auto& part : std::filesystem::path(s).lexically_normal())
+        {
+            const std::string seg = part.generic_string();
+            if (seg.empty() || seg == "." || seg == ".." || seg == "/")
+            {
+                continue;
+            }
+            clean /= part;
+        }
+        return clean.generic_string();
     }
 
     void AssetVFS::loadLocalManifestsLocked()
@@ -410,6 +423,16 @@ namespace RAnimation
         const std::string logical = NormalizeLogicalPath(pathOrLogical);
         std::error_code ec;
 
+        // 0. User-writable override layer (e.g. locally saved .ik.json / level overrides).
+        if (!mWritableRoot.empty() && !logical.empty())
+        {
+            const std::filesystem::path userFile = std::filesystem::path(mWritableRoot) / logical;
+            if (std::filesystem::is_regular_file(userFile, ec))
+            {
+                return userFile.lexically_normal().generic_string();
+            }
+        }
+
         // 1. Remote mount: fetch if remote has a newer or missing copy.
         if (needsRemoteFetchLocked(logical))
         {
@@ -510,6 +533,11 @@ namespace RAnimation
         std::lock_guard<std::mutex> lock(mMutex);
         const std::string logical = NormalizeLogicalPath(pathOrLogical);
         std::error_code ec;
+        if (!mWritableRoot.empty() && !logical.empty() &&
+            std::filesystem::is_regular_file(std::filesystem::path(mWritableRoot) / logical, ec))
+        {
+            return true;
+        }
         if (mRemoteStatus.enabled && mRemoteStatus.reachable &&
             mRemoteManifest.files.find(logical) != mRemoteManifest.files.end())
         {
@@ -526,10 +554,28 @@ namespace RAnimation
         return std::filesystem::exists(std::filesystem::path(pathOrLogical), ec);
     }
 
-    std::string AssetVFS::ResolveWritablePath(const std::string& relativePath) const
+    std::string AssetVFS::ResolveWritablePath(const std::string& relativePath)
     {
-        const std::string rel = ToForwardSlashes(relativePath);
-        std::filesystem::path p = std::filesystem::path(mWritableRoot) / rel;
+        EnsureInitialized();
+        std::string writableRoot;
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            writableRoot = mWritableRoot;
+        }
+
+        // Sanitize relative path to prevent '..' traversal outside the sandbox writable root.
+        std::filesystem::path safeRel;
+        for (const auto& part : std::filesystem::path(ToForwardSlashes(relativePath)).lexically_normal())
+        {
+            const std::string seg = part.generic_string();
+            if (seg.empty() || seg == "." || seg == ".." || seg == "/" || seg.find(':') != std::string::npos)
+            {
+                continue;
+            }
+            safeRel /= part;
+        }
+
+        std::filesystem::path p = std::filesystem::path(writableRoot) / safeRel;
         try
         {
             if (p.has_parent_path())

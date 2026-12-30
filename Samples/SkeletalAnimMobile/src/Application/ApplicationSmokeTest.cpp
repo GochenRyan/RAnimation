@@ -28,6 +28,18 @@ bool Application::ApplySmokeTestOptions(const SmokeTestOptions& options)
     ModelAndInstanceData& scene = mSceneEditor.ModelData();
     RRenderData& renderData = mRenderer->GetRenderData();
 
+    // Never allow remote DevBridge commands to interfere with deterministic offline smoke/verify runs.
+    if (options.frames >= 0 || options.verify || !options.levelRoundTripPath.empty() || options.collisionBench ||
+        !options.replayPath.empty() || options.controller || options.behavior || options.behaviorBench > 0)
+    {
+        mDevBridge.Stop();
+    }
+
+    if (options.mobileUi)
+    {
+        mUserInterface.SetPresentationMode(UiPresentationMode::Mobile);
+    }
+
     if (!options.scenePath.empty())
     {
         ImportedScene imported;

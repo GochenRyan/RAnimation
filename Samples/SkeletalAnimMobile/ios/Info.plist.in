@@ -40,6 +40,8 @@
     <string></string>
     <key>CADisableMinimumFrameDurationOnPhone</key>
     <true/>
+    <key>UIApplicationSupportsIndirectInputEvents</key>
+    <true/>
     <key>UIFileSharingEnabled</key>
     <true/>
     <key>LSSupportsOpeningDocumentsInPlace</key>

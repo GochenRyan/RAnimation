@@ -155,9 +155,21 @@ namespace RAnimation
             if (outBody != nullptr)
             {
                 outBody->clear();
-                DWORD avail = 0;
-                while (WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0)
+                for (;;)
                 {
+                    DWORD avail = 0;
+                    if (!WinHttpQueryDataAvailable(hRequest, &avail))
+                    {
+                        outError = fmt::format("WinHttpQueryDataAvailable failed ({})", GetLastError());
+                        WinHttpCloseHandle(hRequest);
+                        WinHttpCloseHandle(hConnect);
+                        WinHttpCloseHandle(hSession);
+                        return false;
+                    }
+                    if (avail == 0)
+                    {
+                        break;
+                    }
                     const size_t prev = outBody->size();
                     outBody->resize(prev + avail);
                     DWORD readBytes = 0;

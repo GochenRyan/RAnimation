@@ -16,6 +16,7 @@
 #include <Model/Model.h>
 #include <Model/ModelInstance.h>
 #include <Platform/AssetVFS.h>
+#include <Platform/PlatformConfig.h>
 
 namespace RAnimation
 {
@@ -1644,18 +1645,33 @@ namespace RAnimation
 
         const int safeFps = std::clamp(fps, 1, 120);
         const std::filesystem::path pattern = std::filesystem::path(framesDir) / "frame_%05d.png";
+        const std::string patternStr = pattern.string();
+        auto hasUnsafeShellChar = [](const std::string& s) -> bool
+        {
+            for (unsigned char c : s)
+            {
+                if (c < 0x20 || c == '"' || c == '`' || c == '$' || c == ';' || c == '&' || c == '|' ||
+                    c == '<' || c == '>' || c == '\n' || c == '\r')
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (hasUnsafeShellChar(patternStr) || hasUnsafeShellChar(outMp4Path))
+        {
+            outMessage = "refused ffmpeg invocation: output/frames path contains shell metacharacters";
+            return false;
+        }
         // Ensure even width/height for yuv420p compatibility across all players.
         const std::string cmd = fmt::format(
                 "ffmpeg -y -loglevel error -framerate {} -i \"{}\" -vf \"pad=ceil(iw/2)*2:ceil(ih/2)*2\" "
                 "-c:v libx264 -pix_fmt yuv420p -crf 20 -movflags +faststart \"{}\"",
                 safeFps,
-                pattern.string(),
+                patternStr,
                 outMp4Path);
 
-#if defined(__APPLE__)
-#    include <TargetConditionals.h>
-#endif
-#if defined(__APPLE__) && TARGET_OS_IOS
+#if RANIM_PLATFORM_IOS
         (void)cmd;
         (void)safeFps;
         outMessage = "MP4 ffmpeg encoding is unavailable on iOS; use Upload Replay to PC.";

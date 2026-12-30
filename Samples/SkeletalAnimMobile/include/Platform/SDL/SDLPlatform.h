@@ -23,6 +23,11 @@ public:
     void PumpEvents() override;
     void ProcessEvent(const SDL_Event& e);
     void FinishCallbackEvents();
+    void SetUiCoordinateScale(float sx, float sy)
+    {
+        m_uiScaleX = sx > 0.01f ? sx : 1.0f;
+        m_uiScaleY = sy > 0.01f ? sy : 1.0f;
+    }
     double GetTimeSeconds() const override;
 
     bool IsBackgrounded() const override { return m_backgrounded; }
@@ -40,4 +45,6 @@ private:
     SDL_Gamepad* m_gamepad = nullptr;
     bool m_initialized = false;
     bool m_backgrounded = false;
+    float m_uiScaleX = 1.0f;
+    float m_uiScaleY = 1.0f;
 };

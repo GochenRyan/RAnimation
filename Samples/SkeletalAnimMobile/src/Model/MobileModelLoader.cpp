@@ -135,11 +135,11 @@ namespace RAnimation
         }
 
         out.meshes.reserve(blob.meshes.size());
-        for (const auto& m : blob.meshes)
+        for (auto& m : blob.meshes)
         {
             RMesh dst{};
             dst.usesPBRColors = m.usesPBRColors;
-            dst.indices = m.indices;
+            dst.indices = std::move(m.indices);
             dst.vertices.reserve(m.vertices.size());
             for (const auto& v : m.vertices)
             {
@@ -152,50 +152,50 @@ namespace RAnimation
                 rv.boneWeight = v.boneWeight;
                 dst.vertices.push_back(rv);
             }
-            for (const auto& tb : m.textures)
+            for (auto& tb : m.textures)
             {
-                dst.textures[static_cast<TextureType>(tb.type)] = tb.name;
+                dst.textures[static_cast<TextureType>(tb.type)] = std::move(tb.name);
             }
             out.meshes.push_back(std::move(dst));
         }
 
         out.animClips.reserve(blob.animClips.size());
-        for (const auto& clip : blob.animClips)
+        for (auto& clip : blob.animClips)
         {
             UsdAnimClipData dst{};
-            dst.name = clip.name;
+            dst.name = std::move(clip.name);
             dst.duration = clip.duration;
             dst.ticksPerSecond = clip.ticksPerSecond;
             dst.loop = clip.loop;
             dst.hasRootMotion = clip.hasRootMotion;
-            dst.overlayMask = clip.overlayMask;
+            dst.overlayMask = std::move(clip.overlayMask);
             dst.markers.reserve(clip.markers.size());
-            for (const auto& mk : clip.markers)
+            for (auto& mk : clip.markers)
             {
-                dst.markers.push_back({mk.frame, mk.timeSec, mk.name});
+                dst.markers.push_back({mk.frame, mk.timeSec, std::move(mk.name)});
             }
             dst.channels.reserve(clip.channels.size());
-            for (const auto& ch : clip.channels)
+            for (auto& ch : clip.channels)
             {
                 UsdAnimChannelData dch{};
-                dch.nodeName = ch.nodeName;
+                dch.nodeName = std::move(ch.nodeName);
                 dch.preState = static_cast<AnimBehaviour>(ch.preState);
                 dch.postState = static_cast<AnimBehaviour>(ch.postState);
-                dch.translationTimings = ch.translationTimings;
-                dch.translations = ch.translations;
-                dch.rotationTimings = ch.rotationTimings;
-                dch.rotations = ch.rotations;
-                dch.scaleTimings = ch.scaleTimings;
-                dch.scalings = ch.scalings;
+                dch.translationTimings = std::move(ch.translationTimings);
+                dch.translations = std::move(ch.translations);
+                dch.rotationTimings = std::move(ch.rotationTimings);
+                dch.rotations = std::move(ch.rotations);
+                dch.scaleTimings = std::move(ch.scaleTimings);
+                dch.scalings = std::move(ch.scalings);
                 dst.channels.push_back(std::move(dch));
             }
             out.animClips.push_back(std::move(dst));
         }
 
         out.textures.reserve(blob.textures.size());
-        for (const auto& t : blob.textures)
+        for (auto& t : blob.textures)
         {
-            out.textures.push_back({t.name, t.logicalPath});
+            out.textures.push_back({std::move(t.name), std::move(t.logicalPath)});
         }
         return true;
     }

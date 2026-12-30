@@ -12,8 +12,15 @@ file(GLOB_RECURSE RANIM_MOBILE_SOURCES CONFIGURE_DEPENDS
 if(APPLE)
     file(GLOB_RECURSE RANIM_MOBILE_OBJCXX CONFIGURE_DEPENDS "src/*.mm")
     list(APPEND RANIM_MOBILE_SOURCES ${RANIM_MOBILE_OBJCXX})
+    # Ensure Objective-C++ ARC is enabled on all Apple generators (Xcode, Ninja, Make, macOS, iOS).
+    set_source_files_properties(${RANIM_MOBILE_OBJCXX} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     # Exclude Win32-only HTTP client on Apple builds
     list(FILTER RANIM_MOBILE_SOURCES EXCLUDE REGEX "HttpClientWin32\\.cpp$")
+endif()
+
+if(IOS)
+    # iOS ships only the touch/drawer Mobile UI (strip Desktop workbench TU completely)
+    list(FILTER RANIM_MOBILE_SOURCES EXCLUDE REGEX "UserInterfaceDesktop\\.cpp$")
 endif()
 
 if(IOS)
@@ -62,12 +69,23 @@ if(DEFINED RANIM_DEFAULT_FILE_SERVER_URL AND NOT "${RANIM_DEFAULT_FILE_SERVER_UR
     target_compile_definitions(SkeletalAnimMobile PRIVATE RANIM_DEFAULT_FILE_SERVER_URL="${RANIM_DEFAULT_FILE_SERVER_URL}")
 endif()
 
+if(IOS)
+    target_compile_definitions(SkeletalAnimMobile PRIVATE
+        RANIM_ENABLE_DESKTOP_UI=0
+        RANIM_ENABLE_MOBILE_UI=1
+    )
+else()
+    target_compile_definitions(SkeletalAnimMobile PRIVATE
+        RANIM_ENABLE_DESKTOP_UI=1
+        RANIM_ENABLE_MOBILE_UI=1
+    )
+endif()
+
 if(NOT IOS)
     ranim_target_use_vulkan_validation_layer(SkeletalAnimMobile)
 endif()
 
 if(IOS)
-    target_compile_definitions(SkeletalAnimMobile PRIVATE ASSETS_SRC_DIR="" SHADER_SRC_DIR="")
     set(RANIM_IOS_BUNDLE_ID "com.ranimation.skeletalanimmobile" CACHE STRING "iOS Bundle Identifier")
     set(RANIM_IOS_TEAM_ID "" CACHE STRING "Apple Development Team ID")
     set(RANIM_IOS_PROVISIONING_PROFILE "" CACHE STRING "Optional manual provisioning profile UUID or name")
@@ -124,13 +142,30 @@ if(IOS)
     endif()
 
     if(EXISTS "${RANIM_IOS_MOBILE_BUNDLE_PATH}")
-        add_custom_command(TARGET SkeletalAnimMobile POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_directory
-                    "${RANIM_IOS_MOBILE_BUNDLE_PATH}"
-                    "$<TARGET_BUNDLE_CONTENT_DIR:SkeletalAnimMobile>/MobileBundle"
-            COMMENT "Copying MobileBundle into iOS .app"
-            VERBATIM
-        )
+        message(STATUS "SkeletalAnimMobile iOS: embedding MobileBundle from '${RANIM_IOS_MOBILE_BUNDLE_PATH}'")
+        if(CMAKE_GENERATOR STREQUAL "Xcode")
+            # Note: omit VERBATIM so Xcode's shell phase expands $TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH cleanly
+            # (CMake + VERBATIM escapes ${EFFECTIVE_PLATFORM_NAME} inside $<TARGET_BUNDLE_CONTENT_DIR:...>).
+            add_custom_command(TARGET SkeletalAnimMobile POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E remove_directory
+                        "\"\${TARGET_BUILD_DIR}/\${CONTENTS_FOLDER_PATH}/MobileBundle\""
+                COMMAND ${CMAKE_COMMAND} -E copy_directory
+                        "${RANIM_IOS_MOBILE_BUNDLE_PATH}"
+                        "\"\${TARGET_BUILD_DIR}/\${CONTENTS_FOLDER_PATH}/MobileBundle\""
+                COMMENT "Copying MobileBundle into iOS .app"
+            )
+        else()
+            add_custom_command(TARGET SkeletalAnimMobile POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E remove_directory
+                        "$<TARGET_BUNDLE_CONTENT_DIR:SkeletalAnimMobile>/MobileBundle"
+                COMMAND ${CMAKE_COMMAND} -E copy_directory
+                        "${RANIM_IOS_MOBILE_BUNDLE_PATH}"
+                        "$<TARGET_BUNDLE_CONTENT_DIR:SkeletalAnimMobile>/MobileBundle"
+                COMMENT "Copying MobileBundle into iOS .app"
+            )
+        endif()
+    else()
+        message(FATAL_ERROR "RANIM_IOS_MOBILE_BUNDLE_PATH does not exist: '${RANIM_IOS_MOBILE_BUNDLE_PATH}'")
     endif()
 endif()
 

@@ -1699,6 +1699,8 @@ namespace RAnimation
 
                 // Continuous solid capsule sweep (5A + 4C-1) runs BEFORE ground snapping for BOTH grounded
                 // and airborne movement so characters slide along walls/boxes and never tunnel into hollow MeshShapes.
+                bool steppedUpFromSweep = false;
+                float sweptFootY = prevPos.y;
                 if (terrain->capsuleSweep && glm::length(desiredDeltaXZ) > 1e-6f)
                 {
                     const float instScale = std::max(0.05f, mInstance->GetScale());
@@ -1712,6 +1714,8 @@ namespace RAnimation
                             !mMotion.airborne);
                     candidatePos.x = sw.endFootPos.x;
                     candidatePos.z = sw.endFootPos.z;
+                    steppedUpFromSweep = sw.steppedUp;
+                    sweptFootY = sw.endFootPos.y;
                     if (!mMotion.airborne && sw.endFootPos.y > prevPos.y)
                     {
                         candidatePos.y = sw.endFootPos.y;
@@ -1742,7 +1746,7 @@ namespace RAnimation
                         const bool climbableStep = hit.point.y <= maxAllowedY;
                         if (walkableSlope && climbableStep)
                         {
-                            candidatePos.y = hit.point.y;
+                            candidatePos.y = steppedUpFromSweep ? std::max(hit.point.y, sweptFootY) : hit.point.y;
                             mMotion.grounded = true;
                             mMotion.airborne = false;
                         }
@@ -1823,6 +1827,13 @@ namespace RAnimation
                     }
                 }
                 mMotion.position = candidatePos;
+                // Sync grounded locomotion animation speed to actual horizontal displacement so being
+                // genuinely blocked by a wall stops walk-in-place moonwalking.
+                if (!mMotion.airborne && deltaTime > 1e-5f && glm::length(desiredDeltaXZ) > 1e-5f)
+                {
+                    const float actualSpeedXZ = std::hypot(candidatePos.x - prevPos.x, candidatePos.z - prevPos.z) / deltaTime;
+                    mMotion.speed = std::min(mMotion.speed, actualSpeedXZ);
+                }
             }
         }
         else

@@ -118,13 +118,18 @@ namespace RAnimation
         if (auto it = root.find("metrics"); it != root.end() && it->is_object())
         {
             const Json& m = *it;
+            auto safeNorm = [](const glm::vec3& v, const glm::vec3& fallback) -> glm::vec3
+            {
+                const float len = glm::length(v);
+                return len > 1e-5f ? (v / len) : fallback;
+            };
             mMetrics.footHeightOffset = ReadFloat(m, "footHeightOffset", mMetrics.footHeightOffset);
             mMetrics.handNormalOffset = ReadFloat(m, "handNormalOffset", mMetrics.handNormalOffset);
             mMetrics.pelvisRestHeight = ReadFloat(m, "pelvisRestHeight", mMetrics.pelvisRestHeight);
-            mMetrics.headAimAxis = glm::normalize(ReadVec3(m, "headAimAxis", mMetrics.headAimAxis));
-            mMetrics.headUpAxis = glm::normalize(ReadVec3(m, "headUpAxis", mMetrics.headUpAxis));
-            mMetrics.footUpAxis = glm::normalize(ReadVec3(m, "footUpAxis", mMetrics.footUpAxis));
-            mMetrics.footForwardAxis = glm::normalize(ReadVec3(m, "footForwardAxis", mMetrics.footForwardAxis));
+            mMetrics.headAimAxis = safeNorm(ReadVec3(m, "headAimAxis", mMetrics.headAimAxis), mMetrics.headAimAxis);
+            mMetrics.headUpAxis = safeNorm(ReadVec3(m, "headUpAxis", mMetrics.headUpAxis), mMetrics.headUpAxis);
+            mMetrics.footUpAxis = safeNorm(ReadVec3(m, "footUpAxis", mMetrics.footUpAxis), mMetrics.footUpAxis);
+            mMetrics.footForwardAxis = safeNorm(ReadVec3(m, "footForwardAxis", mMetrics.footForwardAxis), mMetrics.footForwardAxis);
         }
 
         if (auto it = root.find("semanticMap"); it != root.end() && it->is_object())
@@ -365,10 +370,31 @@ namespace RAnimation
         }
         root["chains"] = std::move(chains);
 
-        std::ofstream out(path, std::ios::out | std::ios::trunc);
+        std::filesystem::path writePath(path);
+        if (!writePath.is_absolute())
+        {
+            const std::string resolved = AssetVFS::Get().ResolveWritablePath(path);
+            if (!resolved.empty())
+            {
+                writePath = std::filesystem::path(resolved);
+            }
+        }
+        std::error_code ec;
+        if (writePath.has_parent_path())
+        {
+            std::filesystem::create_directories(writePath.parent_path(), ec);
+            if (ec)
+            {
+                outError = fmt::format("cannot create directory '{}': {}",
+                                       writePath.parent_path().generic_string(),
+                                       ec.message());
+                return false;
+            }
+        }
+        std::ofstream out(writePath, std::ios::out | std::ios::trunc);
         if (!out.is_open())
         {
-            outError = fmt::format("cannot write '{}'", path);
+            outError = fmt::format("cannot write '{}'", writePath.generic_string());
             return false;
         }
         out << root.dump(2) << "\n";

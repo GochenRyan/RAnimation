@@ -24,9 +24,7 @@
 #include <Renderer/SceneResourceNames.h>
 #include <RHIWrap/Helper.h>
 #include <Model/Node.h>
-#if defined(__APPLE__)
-#    include <TargetConditionals.h>
-#endif
+#include <Platform/PlatformConfig.h>
 
 using namespace RAnimation;
 
@@ -659,7 +657,7 @@ bool Renderer::initNRI()
 
     const nri::DeviceDesc& deviceDesc = mRenderData.NRI.GetDeviceDesc(*mRenderData.rdDevice);
     RenderResourceBudgetPolicy budgetPolicy{};
-#if defined(__APPLE__) && TARGET_OS_IOS
+#if RANIM_PLATFORM_IOS
     budgetPolicy.minAnimatedInstances = 32;
     budgetPolicy.recommendedAnimatedInstances = 128;
     budgetPolicy.preferredAnimatedInstances = 256;
@@ -745,14 +743,15 @@ bool Renderer::createSwapchain()
 #if defined(__APPLE__)
     swapChainDesc.format = nri::SwapChainFormat::BT709_G22_8BIT;
     swapChainDesc.flags = mRenderData.rdVsync ? nri::SwapChainBits::VSYNC : nri::SwapChainBits::NONE;
+    swapChainDesc.textureNum = std::min<uint32_t>(mRenderData.GetOptimalSwapChainTextureNum(), 3u);
 #else
     swapChainDesc.format = nri::SwapChainFormat::BT709_G22_10BIT;
     swapChainDesc.flags = (mRenderData.rdVsync ? nri::SwapChainBits::VSYNC : nri::SwapChainBits::NONE) |
                           nri::SwapChainBits::ALLOW_TEARING;
+    swapChainDesc.textureNum = mRenderData.GetOptimalSwapChainTextureNum();
 #endif
     swapChainDesc.width = static_cast<uint16_t>(mRenderData.rdOutputResolution.x);
     swapChainDesc.height = static_cast<uint16_t>(mRenderData.rdOutputResolution.y);
-    swapChainDesc.textureNum = mRenderData.GetOptimalSwapChainTextureNum();
     swapChainDesc.queuedFrameNum = mRenderData.GetQueuedFrameNum();
     NRI_ABORT_ON_FAILURE(
             mRenderData.NRI.CreateSwapChain(*mRenderData.rdDevice, swapChainDesc, mRenderData.rdSwapChain));
@@ -1334,13 +1333,13 @@ void Renderer::PrepareCameraForScheduling(float deltaTime, const ModelAndInstanc
         const bool keysFree = !io.WantCaptureKeyboard && !io.WantTextInput;
 
         CameraInput input;
-        input.mouseDelta = glm::vec2(io.MouseDelta.x, io.MouseDelta.y);
+        input.mouseDelta = glm::vec2(io.MouseDelta.x / mUiScaleX, io.MouseDelta.y / mUiScaleY);
         input.lookActive = mouseFree && io.MouseDown[1];
         input.scroll = mouseFree ? io.MouseWheel : 0.0f;
         if (mExternalCameraInput.lookActive)
         {
             input.lookActive = true;
-            input.mouseDelta += mExternalCameraInput.mouseDelta;
+            input.mouseDelta = mExternalCameraInput.mouseDelta;
         }
         input.scroll += mExternalCameraInput.scroll;
         if (keysFree)
@@ -1370,7 +1369,7 @@ void Renderer::PrepareCameraForScheduling(float deltaTime, const ModelAndInstanc
         const ImGuiIO& io = ImGui::GetIO();
         const bool mouseFree = !io.WantCaptureMouse;
         CameraInput tpInput;
-        tpInput.mouseDelta = glm::vec2(io.MouseDelta.x, io.MouseDelta.y);
+        tpInput.mouseDelta = glm::vec2(io.MouseDelta.x / mUiScaleX, io.MouseDelta.y / mUiScaleY);
         tpInput.lookActive = mouseFree && io.MouseDown[1];
         tpInput.scroll = mouseFree ? io.MouseWheel : 0.0f;
         if (mExternalCameraInput.lookActive)
@@ -1473,7 +1472,7 @@ void Renderer::UpdateActiveCamera(float deltaTime, ModelAndInstanceData& modInst
     const bool keysFree = !io.WantCaptureKeyboard && !io.WantTextInput;
 
     CameraInput input;
-    input.mouseDelta = glm::vec2(io.MouseDelta.x, io.MouseDelta.y);
+    input.mouseDelta = glm::vec2(io.MouseDelta.x / mUiScaleX, io.MouseDelta.y / mUiScaleY);
     input.lookActive = mouseFree && io.MouseDown[1]; // RMB drag
     input.scroll = mouseFree ? io.MouseWheel : 0.0f;
     if (mExternalCameraInput.lookActive)

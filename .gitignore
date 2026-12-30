@@ -62,6 +62,9 @@ Packages/vcpkg/
 Assets/SkeletalAnimControls/animated_woman/baked/
 Assets/SkeletalAnimControls/ual_mannequin/baked/
 
-# Mobile offline cooked bundle & local remote Mac config
+# Mobile offline cooked bundle, local captures/replays/saves, ImGui layout & local remote Mac config
 _MobileBundle/
+Replays/
+saves/
+imgui.ini
 Tools/MobileBuild/mobile_remote.local.json

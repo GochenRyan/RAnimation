@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -27,6 +28,8 @@ namespace RAnimation::MobileFormat
         glm::uvec4 boneNumber = glm::uvec4(0);
         glm::vec4 boneWeight = glm::vec4(0.0f);
     };
+    static_assert(std::is_trivially_copyable_v<VertexBlob>, "VertexBlob must be trivially copyable");
+    static_assert(sizeof(VertexBlob) == 80, "VertexBlob binary layout mismatch across toolchains");
 
     struct MeshTextureBindingBlob
     {
@@ -106,6 +109,8 @@ namespace RAnimation::MobileFormat
         glm::quat rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
         glm::vec3 halfExtents = glm::vec3(0.5f);
     };
+    static_assert(std::is_trivially_copyable_v<StaticBoxBlob>, "StaticBoxBlob must be trivially copyable");
+    static_assert(sizeof(StaticBoxBlob) == 40, "StaticBoxBlob binary layout mismatch across toolchains");
 
     struct StaticColliderBlob
     {

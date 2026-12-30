@@ -122,70 +122,80 @@ namespace RAnimation
 
         GraphDesc desc{};
         GraphLayout layout{};
-        outDoc = root.value("doc", std::string());
-        desc.OutputNode = root.value("outputNode", -1);
-
-        if (auto it = root.find("nodes"); it != root.end() && it->is_array())
+        try
         {
-            desc.Nodes.reserve(it->size());
-            layout.NodePos.reserve(it->size());
-            for (const Json& j : *it)
-            {
-                NodeDesc n{};
-                n.Type = j.value("type", std::string());
-                n.Name = j.value("name", std::string());
-                n.ClipIndex = j.value("clipIndex", 0);
-                n.ClipName = j.value("clipName", std::string());
-                n.Param = j.value("param", 0.0f);
-                n.PlayRate = j.value("playRate", 1.0f);
-                n.bLooping = j.value("looping", true);
-                n.CacheName = j.value("cacheName", std::string());
-                n.ActiveIndex = j.value("activeIndex", 0);
-                n.BlendTimeSec = j.value("blendTimeSec", 0.2f);
-                if (j.contains("inputNames") && j["inputNames"].is_array())
-                {
-                    n.InputNames = j["inputNames"].get<std::vector<std::string>>();
-                }
-                n.SlotName = j.value("slotName", std::string());
-                n.MaskRoot = j.value("maskRoot", std::string());
-                n.BlendDepth = j.value("blendDepth", 0);
-                n.AdditiveSpace = j.value("additiveSpace", std::string("Local"));
-                n.ChainName = j.value("chainName", std::string());
-                n.TargetName = j.value("targetName", std::string());
-                n.SolverName = j.value("solverName", std::string());
-                n.IKAlpha = j.value("ikAlpha", 1.0f);
-                if (j.contains("samplePositions") && j["samplePositions"].is_array())
-                {
-                    n.SamplePositions = j["samplePositions"].get<std::vector<float>>();
-                }
-                if (j.contains("samplePositions2") && j["samplePositions2"].is_array())
-                {
-                    n.SamplePositions2 = j["samplePositions2"].get<std::vector<float>>();
-                }
-                n.Param2 = j.value("param2", 0.0f);
-                n.bWrapX = j.value("wrapX", true);
-                n.bForceCpu = j.value("forceCpu", false);
+            outDoc = root.value("doc", std::string());
+            desc.OutputNode = root.value("outputNode", -1);
 
-                if (j.contains("inputs") && j["inputs"].is_array())
+            if (auto it = root.find("nodes"); it != root.end() && it->is_array())
+            {
+                desc.Nodes.reserve(it->size());
+                layout.NodePos.reserve(it->size());
+                for (const Json& j : *it)
                 {
-                    for (const Json& inp : j["inputs"])
+                    if (!j.is_object()) continue;
+                    NodeDesc n{};
+                    n.Type = j.value("type", std::string());
+                    n.Name = j.value("name", std::string());
+                    n.ClipIndex = j.value("clipIndex", 0);
+                    n.ClipName = j.value("clipName", std::string());
+                    n.Param = j.value("param", 0.0f);
+                    n.PlayRate = j.value("playRate", 1.0f);
+                    n.bLooping = j.value("looping", true);
+                    n.CacheName = j.value("cacheName", std::string());
+                    n.ActiveIndex = j.value("activeIndex", 0);
+                    n.BlendTimeSec = j.value("blendTimeSec", 0.2f);
+                    if (j.contains("inputNames") && j["inputNames"].is_array())
                     {
-                        if (inp.is_object())
+                        n.InputNames = j["inputNames"].get<std::vector<std::string>>();
+                    }
+                    n.SlotName = j.value("slotName", std::string());
+                    n.MaskRoot = j.value("maskRoot", std::string());
+                    n.BlendDepth = j.value("blendDepth", 0);
+                    n.AdditiveSpace = j.value("additiveSpace", std::string("Local"));
+                    n.ChainName = j.value("chainName", std::string());
+                    n.TargetName = j.value("targetName", std::string());
+                    n.SolverName = j.value("solverName", std::string());
+                    n.IKAlpha = j.value("ikAlpha", 1.0f);
+                    if (j.contains("samplePositions") && j["samplePositions"].is_array())
+                    {
+                        n.SamplePositions = j["samplePositions"].get<std::vector<float>>();
+                    }
+                    if (j.contains("samplePositions2") && j["samplePositions2"].is_array())
+                    {
+                        n.SamplePositions2 = j["samplePositions2"].get<std::vector<float>>();
+                    }
+                    n.Param2 = j.value("param2", 0.0f);
+                    n.bWrapX = j.value("wrapX", true);
+                    n.bForceCpu = j.value("forceCpu", false);
+
+                    if (j.contains("inputs") && j["inputs"].is_array())
+                    {
+                        for (const Json& inp : j["inputs"])
                         {
-                            n.Inputs.emplace_back(inp.value("pin", std::string()), inp.value("source", -1));
+                            if (inp.is_object())
+                            {
+                                n.Inputs.emplace_back(inp.value("pin", std::string()), inp.value("source", -1));
+                            }
                         }
                     }
-                }
 
-                glm::vec2 pos(0.0f);
-                if (j.contains("editorPos") && j["editorPos"].is_array() && j["editorPos"].size() >= 2)
-                {
-                    pos.x = j["editorPos"][0].get<float>();
-                    pos.y = j["editorPos"][1].get<float>();
+                    glm::vec2 pos(0.0f);
+                    if (j.contains("editorPos") && j["editorPos"].is_array() && j["editorPos"].size() >= 2 &&
+                        j["editorPos"][0].is_number() && j["editorPos"][1].is_number())
+                    {
+                        pos.x = j["editorPos"][0].get<float>();
+                        pos.y = j["editorPos"][1].get<float>();
+                    }
+                    desc.Nodes.push_back(std::move(n));
+                    layout.NodePos.push_back(pos);
                 }
-                desc.Nodes.push_back(std::move(n));
-                layout.NodePos.push_back(pos);
             }
+        }
+        catch (const std::exception& e)
+        {
+            outError = fmt::format("animgraph JSON schema error in '{}': {}", path, e.what());
+            return false;
         }
 
         outEditorDesc = std::move(desc);

@@ -1,3 +1,5 @@
+#include <SDL3/SDL.h>
+#include <Platform/PlatformConfig.h>
 #include <Platform/SDL/SDLPlatform.h>
 #include <Platform/SDL/SDLWindow.h>
 #include <Application/Application.h>
@@ -64,6 +66,15 @@ bool Application::init(unsigned int width, unsigned int height, std::string titl
     {
         return false;
     }
+
+    const float initScaleX = window->GetWidth() > 0
+                                     ? static_cast<float>(initPxW) / static_cast<float>(window->GetWidth())
+                                     : 1.0f;
+    const float initScaleY = window->GetHeight() > 0
+                                     ? static_cast<float>(initPxH) / static_cast<float>(window->GetHeight())
+                                     : 1.0f;
+    mPlatform->SetUiCoordinateScale(initScaleX, initScaleY);
+    mRenderer->SetUiCoordinateScale(initScaleX, initScaleY);
 
     if (!mUserInterface.Init(mRenderer->GetRenderData()))
     {
@@ -132,12 +143,17 @@ bool Application::init(unsigned int width, unsigned int height, std::string titl
                 mRenderer->RequestFrameCapture(pngPath, false);
             }
         };
-        ghostHooks.exportVideo = [](const std::string&, std::string& status)
+        ghostHooks.exportVideo = [this](const std::string& mp4Path, std::string& status)
         {
+#if RANIM_PLATFORM_IOS
+            (void)mp4Path;
             status = "MP4 export is desktop-only; use Upload Replay to PC";
             return false;
+#else
+            return startUiVideoExport(mp4Path, status);
+#endif
         };
-        ghostHooks.isExportingVideo = []() { return false; };
+        ghostHooks.isExportingVideo = [this]() { return mUiVideoExport.active; };
         ghostHooks.uploadLatestReplayToPc = [this](std::string& status)
         {
             return UploadLatestReplayToPc(status);
@@ -162,6 +178,9 @@ bool Application::init(unsigned int width, unsigned int height, std::string titl
         mobileHooks.setTargetFps = [this](int fps)
         {
             mTargetFps = (fps >= 100) ? 120 : 60;
+#if RANIM_PLATFORM_IOS
+            SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, mTargetFps >= 100 ? "120" : "60");
+#endif
         };
         mobileHooks.spawnCrowd = [this](int count)
         {
@@ -181,6 +200,15 @@ bool Application::init(unsigned int width, unsigned int height, std::string titl
     }
 
     initBehavior();
+#if RANIM_PLATFORM_IOS
+    mDevBridge.Start();
+#else
+    if (const char* enableBridge = std::getenv("RANIM_ENABLE_DEV_BRIDGE");
+        enableBridge != nullptr && enableBridge[0] != '\0' && std::string(enableBridge) != "0")
+    {
+        mDevBridge.Start();
+    }
+#endif
     return true;
 }
 
@@ -459,7 +487,7 @@ void Application::updateCharacterInput(float deltaTime)
         player.commands.push_back(c);
     };
 
-    const GameplayInputSnapshot& gi = mUserInterface.LastGameplayInput();
+    const GameplayInputSnapshot& gi = mRemoteInput.active ? mRemoteInput.snapshot : mUserInterface.LastGameplayInput();
     const CameraRig& camRig = mRenderer->GetRenderData().rdCameraRig;
     const bool characterControlActive = camRig.ActiveType() != CameraType::Free;
 
@@ -580,6 +608,19 @@ void Application::HandleCallbackEvent(const SDL_Event& e)
     {
         mPlatform->ProcessEvent(e);
     }
+    if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND)
+    {
+        // Drain in-flight Metal/Vulkan command buffers before iOS suspends GPU execution.
+        if (mRenderer)
+        {
+            mRenderer->WaitIdle();
+        }
+        mDevBridge.SetPaused(true);
+    }
+    else if (e.type == SDL_EVENT_DID_ENTER_FOREGROUND)
+    {
+        mDevBridge.SetPaused(false);
+    }
 }
 
 void Application::BeginCallbackFrame()
@@ -597,6 +638,20 @@ bool Application::StepFrame(bool pollEvents)
         return false;
     }
 
+    // Sync UI coordinate scale BEFORE PumpEvents so frame-0 and resolutionScale changes have zero 1-frame mouse lag.
+    if (IWindow* preWin = mPlatform->GetMainWindow())
+    {
+        const unsigned int prePxW =
+                static_cast<unsigned int>(std::max(1.0f, std::round(preWin->GetPixelWidth() * mResolutionScale)));
+        const unsigned int prePxH =
+                static_cast<unsigned int>(std::max(1.0f, std::round(preWin->GetPixelHeight() * mResolutionScale)));
+        const float preScaleX =
+                preWin->GetWidth() > 0 ? static_cast<float>(prePxW) / static_cast<float>(preWin->GetWidth()) : 1.0f;
+        const float preScaleY =
+                preWin->GetHeight() > 0 ? static_cast<float>(prePxH) / static_cast<float>(preWin->GetHeight()) : 1.0f;
+        mPlatform->SetUiCoordinateScale(preScaleX, preScaleY);
+    }
+
     if (pollEvents)
     {
         mPlatform->PumpEvents();
@@ -611,9 +666,12 @@ bool Application::StepFrame(bool pollEvents)
     }
 
     // iOS background safety: never submit GPU/Metal commands while suspended in background.
+    // On iOS, return immediately without sleeping the UIKit main thread.
     if (mPlatform->IsBackgrounded())
     {
+#if !RANIM_PLATFORM_IOS
         std::this_thread::sleep_for(std::chrono::milliseconds(16));
+#endif
         return true;
     }
 
@@ -652,15 +710,20 @@ bool Application::StepFrame(bool pollEvents)
     IWindow* win = mPlatform->GetMainWindow();
     const unsigned int pxW = static_cast<unsigned int>(std::max(1.0f, std::round(win->GetPixelWidth() * mResolutionScale)));
     const unsigned int pxH = static_cast<unsigned int>(std::max(1.0f, std::round(win->GetPixelHeight() * mResolutionScale)));
+    const float uiScaleX = win->GetWidth() > 0 ? static_cast<float>(pxW) / static_cast<float>(win->GetWidth()) : 1.0f;
+    const float uiScaleY = win->GetHeight() > 0 ? static_cast<float>(pxH) / static_cast<float>(win->GetHeight()) : 1.0f;
+    mPlatform->SetUiCoordinateScale(uiScaleX, uiScaleY);
+    mRenderer->SetUiCoordinateScale(uiScaleX, uiScaleY);
     mRenderer->SetSize(pxW, pxH);
     mUserInterface.SetWindowMetrics(win);
 
     // Build mobile HUD + drawer + touch controls and collect Layer-3 GameplayInputSnapshot.
+    tickDevBridgePreFrame();
     mUserInterface.CreateFrame(mRenderer->GetRenderData(), mSceneEditor, mPlatform->GetInputState(), deltaTime);
     mUserInterface.Render(mRenderer->GetRenderData());
 
-    // Push unified touch/gamepad camera & pick inputs into Renderer.
-    const GameplayInputSnapshot& gi = mUserInterface.LastGameplayInput();
+    // Push unified touch/gamepad (or remote test override) camera & pick inputs into Renderer.
+    const GameplayInputSnapshot& gi = mRemoteInput.active ? mRemoteInput.snapshot : mUserInterface.LastGameplayInput();
     {
         CameraInput extCam{};
         extCam.mouseDelta = gi.cameraOrbitDelta;
@@ -674,10 +737,10 @@ bool Application::StepFrame(bool pollEvents)
         mRenderer->SetExternalCameraInput(extCam);
         if (gi.pickTapPressed)
         {
-            const float sx = win->GetWidth() > 0 ? static_cast<float>(pxW) / static_cast<float>(win->GetWidth()) : 1.0f;
-            const float sy = win->GetHeight() > 0 ? static_cast<float>(pxH) / static_cast<float>(win->GetHeight()) : 1.0f;
-            mRenderer->RequestPickPixel(static_cast<uint32_t>(std::max(0.0f, gi.pickTapLogicalPos.x * sx)),
-                                        static_cast<uint32_t>(std::max(0.0f, gi.pickTapLogicalPos.y * sy)));
+            // TouchControlsOverlay already operates in 1:1 framebuffer pixel coordinates.
+            const uint32_t pickX = static_cast<uint32_t>(std::clamp(gi.pickTapLogicalPos.x, 0.0f, static_cast<float>(pxW - 1)));
+            const uint32_t pickY = static_cast<uint32_t>(std::clamp(gi.pickTapLogicalPos.y, 0.0f, static_cast<float>(pxH - 1)));
+            mRenderer->RequestPickPixel(pickX, pickY);
         }
     }
 
@@ -764,9 +827,11 @@ bool Application::StepFrame(bool pollEvents)
         return false;
     }
     updateBehaviorFrameEnd();
+    tickDevBridgePostFrame();
     ++mFramesRendered;
 
-    // Gentle frame pacing on 60Hz target when VSync is off or ProMotion is unlocked.
+    // Gentle frame pacing on desktop when VSync is off; on iOS CADisplayLink paces SDL_AppIterate natively.
+#if !RANIM_PLATFORM_IOS
     if (mFixedDeltaTime <= 0.0f && mTargetFps > 0 && mFrameLimit < 0)
     {
         const double targetSec = 1.0 / static_cast<double>(mTargetFps);
@@ -776,6 +841,7 @@ bool Application::StepFrame(bool pollEvents)
             std::this_thread::sleep_for(std::chrono::duration<double>(targetSec - elapsedSec - 0.0005));
         }
     }
+#endif
 
     return true;
 }
@@ -805,6 +871,7 @@ void Application::MainLoop()
 
 void Application::Cleanup()
 {
+    mDevBridge.Stop();
     if (mRenderer)
     {
         mRenderer->FlushFrameCaptures();

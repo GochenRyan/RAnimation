@@ -147,7 +147,7 @@ namespace RAnimation
 
         // 5. IKRigAsset JSON load & round-trip save
         {
-            const std::string ikPath = ASSETS_SRC_DIR "/SkeletalAnimIK/characters/ual_mannequin/UAL_Mannequin.ik.json";
+            const std::string ikPath = "characters/ual_mannequin/UAL_Mannequin.ik.json";
             IKRigAsset rig;
             std::string err;
             const bool loaded = rig.LoadFromFile(ikPath, err);
@@ -454,8 +454,8 @@ namespace RAnimation
 
             // 9e) Updated ual_character_ik.animgraph.usda (with RightArm/RightHandFingers local layers) keeps B-tier 100% GPU
             const std::string charGraphPath =
-                    std::string(ASSETS_SRC_DIR) + "/SkeletalAnimIK/animgraph/ual_mannequin/ual_character_ik.animgraph.usda";
-            if (std::filesystem::exists(charGraphPath))
+                    "animgraph/ual_mannequin/ual_character_ik.animgraph.json";
+            if (AssetVFS::Get().FileExists(charGraphPath))
             {
                 GraphDesc gDesc;
                 GraphLayout gLayout;
@@ -1039,7 +1039,7 @@ namespace RAnimation
                 // 12a) Real UAL_Mannequin.ik.json canonical -Z calibration invariants
                 IKRigAsset ualRig;
                 std::string ualErr;
-                const std::string ualPath = std::string(ASSETS_SRC_DIR) + "/SkeletalAnimIK/characters/ual_mannequin/UAL_Mannequin.ik.json";
+                const std::string ualPath = "characters/ual_mannequin/UAL_Mannequin.ik.json";
                 const bool ualLoaded = ualRig.LoadFromFile(ualPath, ualErr);
                 bool polesOk = false;
                 bool limitsOk = false;
@@ -1539,8 +1539,8 @@ namespace RAnimation
                 {
                     // Reg14a: contact_lab.level.usda imports 3 cup archetypes, real USD Export->Import round-trip preserves them,
                     // and Tumbler.usda / TeaBowl.usda have 100% outward-facing CCW triangle winding.
-                    const std::string levelPath = std::string(ASSETS_SRC_DIR) + "/SkeletalAnimIK/level/contact_lab.level.usda";
-                    if (std::filesystem::exists(levelPath))
+                    const std::string levelPath = "level/contact_lab.level.json";
+                    if (AssetVFS::Get().FileExists(levelPath))
                     {
                         ImportedScene imp;
                         const bool ok = ImportSceneFromUsd(levelPath, imp);
@@ -1590,7 +1590,7 @@ namespace RAnimation
                             }
                             return totalTris > 0 && inwardTris == 0;
                         };
-                        const std::string propsDir = std::string(ASSETS_SRC_DIR) + "/SkeletalAnimIK/props/";
+                        const std::string propsDir = "props/";
                         const bool tumblerWindingOk = checkOutwardWinding(propsDir + "Tumbler.usda");
                         const bool bowlWindingOk = checkOutwardWinding(propsDir + "TeaBowl.usda");
 
@@ -1668,7 +1668,7 @@ namespace RAnimation
                     cupModel->AddSyntheticClipForTest("Grip_CupHandle_R", 1.0f);
                     std::string ikErr;
                     const std::string ikPath =
-                            std::string(ASSETS_SRC_DIR) + "/SkeletalAnimIK/characters/ual_mannequin/UAL_Mannequin.ik.json";
+                            "characters/ual_mannequin/UAL_Mannequin.ik.json";
                     cupModel->MutableIKRig().LoadFromFile(ikPath, ikErr);
                     cupModel->MutableIKRig().Resolve(*cupModel);
 
@@ -2676,7 +2676,7 @@ namespace RAnimation
                             // Reg16d: Real Contact_Lab.static.usda LOD0 mesh AutoRight (-9.35,-0.72,yaw=+90) & AutoLeft (-8.80,-0.72,yaw=-90)
                             {
                                 const std::string labUsd =
-                                        ASSETS_SRC_DIR "/SkeletalAnimIK/environments/contact_lab/Contact_Lab.static.usda";
+                                        "environments/contact_lab/Contact_Lab.rmodel";
                                 UsdCollisionMesh labM;
                                 if (LoadUsdCollisionMesh(labUsd, "LOD0", labM) && !labM.indices.empty())
                                 {
@@ -2730,9 +2730,9 @@ namespace RAnimation
                             {
                                 UsdLoadedModel ualLoadedM;
                                 const std::string ualAssetPath =
-                                        ASSETS_SRC_DIR "/SkeletalAnimIK/characters/ual_mannequin/UAL_Mannequin.asset.usda";
+                                        "characters/ual_mannequin/UAL_Mannequin.rmodel";
                                 const std::string ualIkPath =
-                                        ASSETS_SRC_DIR "/SkeletalAnimIK/characters/ual_mannequin/UAL_Mannequin.ik.json";
+                                        "characters/ual_mannequin/UAL_Mannequin.ik.json";
                                 std::string ikErr;
                                 IKRigAsset realRig;
                                 const bool loadedSkel = LoadUsdModel(ualAssetPath, ualLoadedM) && !ualLoadedM.nodes.empty();
@@ -3028,7 +3028,7 @@ namespace RAnimation
         //   - Climbing down to floor auto-dismounts cleanly
         {
             const std::string labUsd =
-                    ASSETS_SRC_DIR "/SkeletalAnimIK/environments/contact_lab/Contact_Lab.static.usda";
+                    "environments/contact_lab/Contact_Lab.rmodel";
             UsdCollisionMesh labM;
             if (LoadUsdCollisionMesh(labUsd, "LOD0", labM) && !labM.indices.empty())
             {
@@ -3087,7 +3087,7 @@ namespace RAnimation
                 rModel->AddSyntheticClipForTest("Armature|Ladder_Idle_Loop");
                 std::string rigErr;
                 if (rockOk && rModel->MutableIKRig().LoadFromFile(
-                                      ASSETS_SRC_DIR "/SkeletalAnimIK/characters/ual_mannequin/UAL_Mannequin.ik.json", rigErr))
+                                      "characters/ual_mannequin/UAL_Mannequin.ik.json", rigErr))
                 {
                     rModel->MutableIKRig().Resolve(*rModel);
                     auto rockGraph = std::make_shared<AnimGraphAsset>();
@@ -3258,11 +3258,11 @@ namespace RAnimation
             // Reg19) Station 07 HandIK_DoorHandle (1A/2A + Level-2 Dynamic Door Collision) on real contact_lab props
             {
                 const std::string levelPath =
-                        ASSETS_SRC_DIR "/SkeletalAnimIK/level/contact_lab.level.usda";
+                        "level/contact_lab.level.json";
                 const std::string labUsd =
-                        ASSETS_SRC_DIR "/SkeletalAnimIK/environments/contact_lab/Contact_Lab.static.usda";
+                        "environments/contact_lab/Contact_Lab.rmodel";
                 UsdCollisionMesh labM;
-                if (std::filesystem::exists(levelPath) && LoadUsdCollisionMesh(labUsd, "LOD0", labM) && !labM.indices.empty())
+                if (AssetVFS::Get().FileExists(levelPath) && LoadUsdCollisionMesh(labUsd, "LOD0", labM) && !labM.indices.empty())
                 {
                     ImportedScene impLevel;
                     const bool lvlOk = ImportSceneFromUsd(levelPath, impLevel);
@@ -3322,7 +3322,7 @@ namespace RAnimation
                     dModel->AddSyntheticClipForTest("Armature|Sitting_Exit", 1.033f);
                     std::string rigErr;
                     if (colOk && dModel->MutableIKRig().LoadFromFile(
-                                         ASSETS_SRC_DIR "/SkeletalAnimIK/characters/ual_mannequin/UAL_Mannequin.ik.json", rigErr))
+                                         "characters/ual_mannequin/UAL_Mannequin.ik.json", rigErr))
                     {
                         dModel->MutableIKRig().Resolve(*dModel);
                         auto doorGraph = std::make_shared<AnimGraphAsset>();
@@ -3914,7 +3914,7 @@ namespace RAnimation
                                 bool ctrl3AOk = false;
                                 {
                                     std::string smErr;
-                                    auto shared = CharacterController::CreateShared(ASSETS_SRC_DIR "/SkeletalAnimIK", smErr);
+                                    auto shared = CharacterController::CreateShared("", smErr);
                                     if (shared)
                                     {
                                         auto prof = std::make_shared<CharacterProfile>();
@@ -3955,7 +3955,7 @@ namespace RAnimation
                                             // Also verify real ual_character_ik.animgraph.usda has Carry BS2D + LeftHandFingersLayer
                                             std::string gErr;
                                             const auto realIkGraph = AnimGraphAsset::LoadFromFile(
-                                                    ASSETS_SRC_DIR "/SkeletalAnimIK/animgraph/ual_mannequin/ual_character_ik.animgraph.usda",
+                                                    "animgraph/ual_mannequin/ual_character_ik.animgraph.json",
                                                     gErr);
                                             const bool graphCarryOk =
                                                     realIkGraph != nullptr &&
@@ -4801,7 +4801,7 @@ namespace RAnimation
                                     noVaultModel->AddSyntheticClipForTest("Armature|Idle_Loop");
                                     std::string nvErr;
                                     noVaultModel->MutableIKRig().LoadFromFile(
-                                            ASSETS_SRC_DIR "/SkeletalAnimIK/characters/ual_mannequin/UAL_Mannequin.ik.json", nvErr);
+                                            "characters/ual_mannequin/UAL_Mannequin.ik.json", nvErr);
                                     noVaultModel->MutableIKRig().Resolve(*noVaultModel);
 
                                     auto rActor = std::make_shared<ModelInstance>(

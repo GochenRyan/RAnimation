@@ -25,14 +25,58 @@ namespace RAnimation
         }
     } // namespace
 
+    void TouchControlsOverlay::MapAnalogStick(const glm::vec2& stickForwardUp, bool wantSprint, GameplayInputSnapshot& ioOut)
+    {
+        const float rawLen = glm::length(stickForwardUp);
+        constexpr float kDeadzone = 0.14f;
+        if (rawLen <= kDeadzone)
+        {
+            return;
+        }
+        const glm::vec2 dir = stickForwardUp / rawLen;
+        const float scaled = std::clamp((rawLen - kDeadzone) / (1.0f - kDeadzone), 0.0f, 1.0f);
+
+        if (wantSprint && scaled > 0.35f)
+        {
+            // Explicit Sprint toggle / gamepad L3: full Sprint speed (5.0 m/s), matches PC Alt+W.
+            ioOut.moveVec = dir;
+            ioOut.run = true;
+            ioOut.sprint = true;
+            return;
+        }
+
+        // Continuous Walk (0..1.2 m/s) -> Jog (1.2..3.0 m/s) mapping with Walk plateau & outer Jog plateau:
+        //   scaled in (0.00, 0.50]: Walk row (1.2 m/s max), ramps 0.45..1.00 by 0.40, plateau 1.00 on [0.40, 0.50]
+        //   scaled in (0.50, 1.00]: Jog row  (3.0 m/s max), starts at 0.40 (= 1.2 m/s, C0-continuous!), ramps to 1.00 at 0.85+
+        constexpr float kWalkJogSplit = 0.50f;
+        if (scaled <= kWalkJogSplit)
+        {
+            const float walkMag = std::clamp(0.45f + (scaled / 0.40f) * 0.55f, 0.45f, 1.0f);
+            ioOut.moveVec = dir * walkMag;
+            ioOut.run = false;
+            ioOut.sprint = false;
+        }
+        else
+        {
+            const float t = std::clamp((scaled - kWalkJogSplit) / 0.35f, 0.0f, 1.0f);
+            const float jogMag = 0.40f + t * 0.60f;
+            ioOut.moveVec = dir * jogMag;
+            ioOut.run = true;
+            ioOut.sprint = false;
+        }
+    }
+
     void TouchControlsOverlay::ResetTouches()
     {
         mStickFinger = kNoFinger;
         mStickActive = false;
+        mStickWasMoving = false;
         mLookFingerA = kNoFinger;
         mLookFingerB = kNoFinger;
         mPinchActive = false;
+        mToggleSprint = false;
         mMouseSimStick = false;
+        mButtonFingers.fill(kNoFinger);
     }
 
     GameplayInputSnapshot TouchControlsOverlay::UpdateAndDraw(const InputState& rawInput, const Context& ctx)
@@ -49,15 +93,15 @@ namespace RAnimation
         const float safeW = std::max(1.0f, safeR - safeL);
         const float safeH = std::max(1.0f, safeB - safeT);
 
-        // Scale virtual controls nicely for both 844x390 iPhone landscape points and 1280x720 desktop preview.
-        const float uiScale = std::clamp(safeH / 420.0f, 0.85f, 1.55f);
+        // Scale virtual controls in framebuffer pixels using Retina/DPI uiScale (~3.0 on iPhone 18 Pro, ~1.0 on desktop).
+        const float uiScale = std::max(0.75f, ctx.uiScale);
         const float stickRadius = 56.0f * uiScale;
         const float stickKnobRadius = 24.0f * uiScale;
         const glm::vec2 defaultStickCenter(safeL + 95.0f * uiScale, safeB - 92.0f * uiScale);
 
         // Action buttons clustered cleanly at bottom-right inside Safe Area.
         const glm::vec2 anchorR(safeR - 72.0f * uiScale, safeB - 76.0f * uiScale);
-        std::array<VirtualButton, 6> buttons = {{
+        std::array<VirtualButton, 7> buttons = {{
                 {"jump", "JUMP", anchorR, 34.0f * uiScale, false, false, false},
                 {"use", ctx.nearbyStationLabel.empty() ? "USE" : "USE*",
                  anchorR + glm::vec2(-84.0f * uiScale, -18.0f * uiScale), 31.0f * uiScale, false,
@@ -69,6 +113,8 @@ namespace RAnimation
                  mToggleAim},
                 {"weap", ctx.weaponArmed ? "GUN*" : "GUN", anchorR + glm::vec2(-154.0f * uiScale, 16.0f * uiScale),
                  23.0f * uiScale, false, ctx.weaponArmed, false},
+                {"sprint", "SPR", anchorR + glm::vec2(-208.0f * uiScale, -16.0f * uiScale),
+                 23.0f * uiScale, true, false, mToggleSprint},
         }};
 
         // Collect active touch points in logical window pixel space.
@@ -151,26 +197,62 @@ namespace RAnimation
         // 1. Process touches against buttons, left joystick, and right look/pinch viewport.
         if (ctx.visible)
         {
-            // Release ended stick/look fingers
+            // Release ended stick/look/button fingers
             if (const ScreenTouch* t = findTouch(mStickFinger); t == nullptr || t->justReleased)
             {
+                if (mStickActive)
+                {
+                    // Auto-clear Sprint toggle only on stick release edge (so pre-toggling SPR while standing works!).
+                    mToggleSprint = false;
+                }
                 mStickFinger = kNoFinger;
                 mStickActive = false;
+                mStickWasMoving = false;
+            }
+            for (size_t bi = 0; bi < buttons.size(); ++bi)
+            {
+                if (mButtonFingers[bi] != kNoFinger)
+                {
+                    const ScreenTouch* bt = findTouch(mButtonFingers[bi]);
+                    if (bt == nullptr || bt->justReleased || !bt->active)
+                    {
+                        mButtonFingers[bi] = kNoFinger;
+                    }
+                    else
+                    {
+                        buttons[bi].capturedFinger = mButtonFingers[bi];
+                        buttons[bi].held = true;
+                    }
+                }
             }
             if (const ScreenTouch* t = findTouch(mLookFingerA); t == nullptr || t->justReleased)
             {
-                if (t != nullptr && t->justReleased && !mPinchActive && mTapHoldSec <= 0.22f && mTapMoveDist < 14.0f)
+                if (t != nullptr && t->justReleased && !mPinchActive && mTapHoldSec <= 0.22f && mTapMoveDist < 14.0f * uiScale)
                 {
                     out.pickTapPressed = true;
                     out.pickTapLogicalPos = t->pos;
                 }
-                mLookFingerA = mLookFingerB;
+                if (mLookFingerB != kNoFinger)
+                {
+                    // Synchronize promoted finger position and suppress accidental tap after pinch release.
+                    mLookFingerA = mLookFingerB;
+                    mLookPosA = mLookPosB;
+                    mTapMoveDist = 1e6f;
+                }
+                else
+                {
+                    mLookFingerA = kNoFinger;
+                }
                 mLookFingerB = kNoFinger;
                 mPinchActive = false;
             }
             if (const ScreenTouch* t = findTouch(mLookFingerB); t == nullptr || t->justReleased)
             {
                 mLookFingerB = kNoFinger;
+                if (mPinchActive)
+                {
+                    mTapMoveDist = 1e6f;
+                }
                 mPinchActive = false;
             }
 
@@ -184,17 +266,28 @@ namespace RAnimation
                 bool claimedByButton = false;
                 if (!ctx.drawerOpen)
                 {
-                    for (VirtualButton& b : buttons)
+                    for (size_t bi = 0; bi < buttons.size(); ++bi)
                     {
+                        VirtualButton& b = buttons[bi];
                         if (PointInCircle(t.pos, b.center, b.radius * 1.18f))
                         {
+                            mButtonFingers[bi] = t.id;
                             b.capturedFinger = t.id;
                             b.held = true;
                             b.justPressed = true;
                             if (b.isToggle)
                             {
-                                if (std::string(b.id) == "crouch") mToggleCrouch = !mToggleCrouch;
+                                if (std::string(b.id) == "crouch")
+                                {
+                                    mToggleCrouch = !mToggleCrouch;
+                                    if (mToggleCrouch) mToggleSprint = false;
+                                }
                                 if (std::string(b.id) == "aim") mToggleAim = !mToggleAim;
+                                if (std::string(b.id) == "sprint")
+                                {
+                                    mToggleSprint = !mToggleSprint;
+                                    if (mToggleSprint) mToggleCrouch = false;
+                                }
                             }
                             claimedByButton = true;
                             break;
@@ -209,7 +302,7 @@ namespace RAnimation
                     mStickFinger = t.id;
                     mStickActive = true;
                     mStickOrigin.x = std::clamp(t.pos.x, safeL + stickRadius, safeL + safeW * 0.42f);
-                    mStickOrigin.y = std::clamp(t.pos.y, safeT + stickRadius + 40.0f, safeB - stickRadius);
+                    mStickOrigin.y = std::clamp(t.pos.y, safeT + stickRadius + 40.0f * uiScale, safeB - stickRadius);
                     mStickCurrent = t.pos;
                     continue;
                 }
@@ -245,15 +338,20 @@ namespace RAnimation
                         d = (d / len) * stickRadius;
                         mStickCurrent = mStickOrigin + d;
                     }
-                    const float normLen = std::min(1.0f, len / stickRadius);
-                    if (normLen > 0.12f)
+                    const glm::vec2 rawStick(d.x / stickRadius, -d.y / stickRadius); // Screen +Y is down; game +Y is forward
+                    const bool movingNow = (glm::length(rawStick) > 0.14f);
+                    if (!movingNow)
                     {
-                        const float scaled = (normLen - 0.12f) / 0.88f;
-                        const glm::vec2 dir = d / std::max(len, 1e-5f);
-                        // Screen +Y is down; game +Y is forward
-                        out.moveVec = glm::vec2(dir.x, -dir.y) * scaled;
-                        if (scaled > 0.88f) out.sprint = true;
-                        else if (scaled > 0.55f) out.run = true;
+                        if (mStickWasMoving)
+                        {
+                            mToggleSprint = false;
+                        }
+                        mStickWasMoving = false;
+                    }
+                    else
+                    {
+                        mStickWasMoving = true;
+                        MapAnalogStick(rawStick, mToggleSprint && !mToggleCrouch, out);
                     }
                 }
             }
@@ -270,7 +368,7 @@ namespace RAnimation
                     const float dist = glm::length(mLookPosB - mLookPosA);
                     const float deltaDist = dist - mPrevPinchDist;
                     mPrevPinchDist = dist;
-                    out.cameraZoomDelta += deltaDist * 0.025f;
+                    out.cameraZoomDelta += deltaDist * (0.025f / uiScale);
                 }
             }
             else if (mLookFingerA != kNoFinger)
@@ -284,7 +382,7 @@ namespace RAnimation
                     if (glm::length(delta) > 0.01f)
                     {
                         out.cameraOrbitActive = true;
-                        out.cameraOrbitDelta += delta * 1.45f;
+                        out.cameraOrbitDelta += delta * (1.45f / uiScale);
                     }
                 }
             }
@@ -302,16 +400,21 @@ namespace RAnimation
             const glm::vec2 stickDrawCenter = mStickActive ? mStickOrigin : defaultStickCenter;
             const glm::vec2 stickKnobCenter = mStickActive ? mStickCurrent : defaultStickCenter;
 
-            // Left virtual joystick
+            // Left virtual joystick (subtle inner guide ring marks the Walk -> Jog threshold)
             dl->AddCircleFilled(ImVec2(stickDrawCenter.x, stickDrawCenter.y),
                                 stickRadius,
                                 mStickActive ? Col(20, 26, 36, 110) : Col(20, 26, 36, 65),
                                 40);
             dl->AddCircle(ImVec2(stickDrawCenter.x, stickDrawCenter.y),
+                          stickRadius * 0.57f,
+                          Col(200, 215, 230, 55),
+                          32,
+                          1.2f * uiScale);
+            dl->AddCircle(ImVec2(stickDrawCenter.x, stickDrawCenter.y),
                           stickRadius,
                           mStickActive ? Col(120, 210, 255, 190) : Col(200, 215, 230, 110),
                           40,
-                          2.0f);
+                          2.0f * uiScale);
             dl->AddCircleFilled(ImVec2(stickKnobCenter.x, stickKnobCenter.y),
                                 stickKnobRadius,
                                 mStickActive ? Col(110, 205, 255, 200) : Col(210, 220, 235, 130),
@@ -322,6 +425,7 @@ namespace RAnimation
             {
                 buttons[3].activeState = mToggleCrouch;
                 buttons[4].activeState = mToggleAim;
+                buttons[6].activeState = mToggleSprint;
                 for (const VirtualButton& b : buttons)
                 {
                     const bool lit = b.held || b.activeState || b.highlighted;
@@ -330,7 +434,7 @@ namespace RAnimation
                                                      : Col(22, 28, 38, 125);
                     const ImU32 border = lit ? Col(185, 240, 255, 235) : Col(200, 210, 225, 145);
                     dl->AddCircleFilled(ImVec2(b.center.x, b.center.y), b.radius, fill, 32);
-                    dl->AddCircle(ImVec2(b.center.x, b.center.y), b.radius, border, 32, 2.0f);
+                    dl->AddCircle(ImVec2(b.center.x, b.center.y), b.radius, border, 32, 2.0f * uiScale);
                     const ImVec2 ts = ImGui::CalcTextSize(b.label);
                     dl->AddText(ImVec2(b.center.x - ts.x * 0.5f, b.center.y - ts.y * 0.5f),
                                 Col(245, 250, 255, 245),
@@ -338,14 +442,24 @@ namespace RAnimation
                 }
                 if (!ctx.nearbyStationLabel.empty())
                 {
+                    // Place station badge cleanly above the entire action cluster so it never overlaps CRCH / AIM / ACT.
                     const ImVec2 ts = ImGui::CalcTextSize(ctx.nearbyStationLabel.c_str());
-                    const glm::vec2 tipPos(buttons[1].center.x - ts.x * 0.5f,
-                                           buttons[1].center.y - buttons[1].radius - ts.y - 6.0f);
-                    dl->AddRectFilled(ImVec2(tipPos.x - 6, tipPos.y - 3),
-                                      ImVec2(tipPos.x + ts.x + 6, tipPos.y + ts.y + 3),
-                                      Col(12, 24, 34, 200),
-                                      5.0f);
-                    dl->AddText(ImVec2(tipPos.x, tipPos.y), Col(140, 245, 255, 255), ctx.nearbyStationLabel.c_str());
+                    const float padX = 8.0f * uiScale;
+                    const float padY = 4.0f * uiScale;
+                    const float badgeRight = safeR - 12.0f * uiScale;
+                    const float tipX = std::min(anchorR.x - 75.0f * uiScale - ts.x * 0.5f, badgeRight - ts.x - padX);
+                    const float tipY = anchorR.y - 134.0f * uiScale - ts.y;
+                    dl->AddRectFilled(ImVec2(tipX - padX, tipY - padY),
+                                      ImVec2(tipX + ts.x + padX, tipY + ts.y + padY),
+                                      Col(12, 24, 34, 210),
+                                      6.0f * uiScale);
+                    dl->AddRect(ImVec2(tipX - padX, tipY - padY),
+                                ImVec2(tipX + ts.x + padX, tipY + ts.y + padY),
+                                Col(110, 220, 245, 170),
+                                6.0f * uiScale,
+                                0,
+                                1.5f * uiScale);
+                    dl->AddText(ImVec2(tipX, tipY), Col(140, 245, 255, 255), ctx.nearbyStationLabel.c_str());
                 }
             }
         }
@@ -357,10 +471,8 @@ namespace RAnimation
             const glm::vec2 gpMove(gp.leftX, gp.leftY);
             if (glm::length(gpMove) > glm::length(out.moveVec))
             {
-                out.moveVec = gpMove;
-                const float mag = glm::length(gpMove);
-                if (gp.leftStickPress || gp.rightTrigger > 0.6f) out.sprint = true;
-                else if (mag > 0.55f) out.run = true;
+                const bool gpSprint = gp.leftStickPress || gp.rightTrigger > 0.6f;
+                MapAnalogStick(gpMove, gpSprint, out);
             }
             if (std::abs(gp.rightX) > 0.01f || std::abs(gp.rightY) > 0.01f)
             {
@@ -405,18 +517,8 @@ namespace RAnimation
             out.diePressed |= ImGui::IsKeyPressed(ImGuiKey_K, false);
         }
 
-        if (!io.WantCaptureMouse)
-        {
-            if (ImGui::IsMouseDown(ImGuiMouseButton_Right))
-            {
-                out.cameraOrbitActive = true;
-                out.cameraOrbitDelta += glm::vec2(io.MouseDelta.x, io.MouseDelta.y);
-            }
-            if (std::abs(io.MouseWheel) > 0.001f)
-            {
-                out.cameraZoomDelta += io.MouseWheel;
-            }
-        }
+        // Note: Desktop RMB camera orbit & MouseWheel zoom are read directly by Renderer from ImGuiIO;
+        // do NOT duplicate them into out.cameraOrbitDelta / out.cameraZoomDelta here (avoids 2x sensitivity).
 
         return out;
     }

@@ -82,7 +82,7 @@ namespace RAnimation::MobileFormat
             template <typename T>
             bool ReadPod(T& v)
             {
-                if (mOffset + sizeof(T) > mSize)
+                if (sizeof(T) > mSize - mOffset)
                 {
                     return false;
                 }
@@ -99,11 +99,11 @@ namespace RAnimation::MobileFormat
                 {
                     return false;
                 }
-                const size_t bytes = static_cast<size_t>(count) * sizeof(T);
-                if (mOffset + bytes > mSize)
+                if (sizeof(T) > 0 && static_cast<size_t>(count) > (mSize - mOffset) / sizeof(T))
                 {
                     return false;
                 }
+                const size_t bytes = static_cast<size_t>(count) * sizeof(T);
                 arr.resize(count);
                 if (bytes > 0)
                 {
@@ -116,7 +116,7 @@ namespace RAnimation::MobileFormat
             bool ReadString(std::string& s, uint32_t maxLen = (1u << 20))
             {
                 uint32_t len = 0;
-                if (!ReadPod(len) || len > maxLen || mOffset + len > mSize)
+                if (!ReadPod(len) || len > maxLen || static_cast<size_t>(len) > mSize - mOffset)
                 {
                     return false;
                 }
@@ -375,7 +375,7 @@ namespace RAnimation::MobileFormat
             outError = fmt::format("unsupported RMDL version {}", hdr.version);
             return false;
         }
-        if (sizeof(FileHeader) + hdr.compressedSize > size)
+        if (hdr.compressedSize > static_cast<uint64_t>(size - sizeof(FileHeader)))
         {
             outError = "truncated RMDL payload";
             return false;
@@ -388,9 +388,10 @@ namespace RAnimation::MobileFormat
 
         if (hdr.compression == static_cast<uint32_t>(CompressionType::LZ4))
         {
-            if (hdr.uncompressedSize > (512ull << 20))
+            const uint64_t kMaxInt = static_cast<uint64_t>((std::numeric_limits<int>::max)());
+            if (hdr.uncompressedSize > (512ull << 20) || hdr.compressedSize > kMaxInt)
             {
-                outError = fmt::format("implausible RMDL uncompressedSize {}", hdr.uncompressedSize);
+                outError = fmt::format("implausible RMDL size (comp={}, uncomp={})", hdr.compressedSize, hdr.uncompressedSize);
                 return false;
             }
             decompressed.resize(rawSize);
@@ -435,11 +436,18 @@ namespace RAnimation::MobileFormat
             return false;
         }
         blob.nodes.resize(count);
-        for (NodeBlob& n : blob.nodes)
+        for (uint32_t i = 0; i < count; ++i)
         {
+            NodeBlob& n = blob.nodes[i];
             if (!r.ReadString(n.name) || !r.ReadPod(n.parentIndex) || !r.ReadPod(n.localTransform))
             {
                 outError = "RMDL truncated node";
+                return false;
+            }
+            if (n.parentIndex < -1 || n.parentIndex >= static_cast<int32_t>(count) ||
+                n.parentIndex == static_cast<int32_t>(i))
+            {
+                outError = fmt::format("RMDL invalid node parentIndex {} at node {}", n.parentIndex, i);
                 return false;
             }
         }
@@ -527,6 +535,13 @@ namespace RAnimation::MobileFormat
                     outError = "RMDL truncated anim channel";
                     return false;
                 }
+                if (ch.translationTimings.size() != ch.translations.size() ||
+                    ch.rotationTimings.size() != ch.rotations.size() ||
+                    ch.scaleTimings.size() != ch.scalings.size())
+                {
+                    outError = "RMDL mismatched anim channel keyframe counts";
+                    return false;
+                }
             }
         }
 
@@ -568,7 +583,7 @@ namespace RAnimation::MobileFormat
         if (blob.hasLevelStatics)
         {
             LevelStaticsBlob& ls = blob.levelStatics;
-            if (!r.ReadPod(count) || count > 65536) return false;
+            if (!r.ReadPod(count) || count > 65536) { outError = "RMDL bad collider count"; return false; }
             ls.colliders.resize(count);
             for (StaticColliderBlob& c : ls.colliders)
             {
@@ -579,7 +594,7 @@ namespace RAnimation::MobileFormat
                 }
             }
 
-            if (!r.ReadPod(count) || count > 65536) return false;
+            if (!r.ReadPod(count) || count > 65536) { outError = "RMDL bad zone count"; return false; }
             ls.zones.resize(count);
             for (StaticZoneBlob& z : ls.zones)
             {
@@ -590,7 +605,7 @@ namespace RAnimation::MobileFormat
                 }
             }
 
-            if (!r.ReadPod(count) || count > 65536) return false;
+            if (!r.ReadPod(count) || count > 65536) { outError = "RMDL bad marker count"; return false; }
             ls.markers.resize(count);
             for (StaticMarkerBlob& mk : ls.markers)
             {
@@ -603,7 +618,7 @@ namespace RAnimation::MobileFormat
                 }
             }
 
-            if (!r.ReadPod(count) || count > 65536) return false;
+            if (!r.ReadPod(count) || count > 65536) { outError = "RMDL bad ikStation count"; return false; }
             ls.ikStations.resize(count);
             for (StaticIKStationBlob& st : ls.ikStations)
             {
@@ -615,7 +630,7 @@ namespace RAnimation::MobileFormat
                 }
             }
 
-            if (!r.ReadPod(count) || count > 65536) return false;
+            if (!r.ReadPod(count) || count > 65536) { outError = "RMDL bad handrail count"; return false; }
             ls.handrails.resize(count);
             for (StaticHandrailBlob& hr : ls.handrails)
             {
@@ -626,7 +641,7 @@ namespace RAnimation::MobileFormat
                 }
             }
 
-            if (!r.ReadPod(count) || count > 65536) return false;
+            if (!r.ReadPod(count) || count > 65536) { outError = "RMDL bad ladder count"; return false; }
             ls.ladders.resize(count);
             for (StaticLadderBlob& ld : ls.ladders)
             {
@@ -639,7 +654,7 @@ namespace RAnimation::MobileFormat
                 }
             }
 
-            if (!r.ReadPod(count) || count > 65536) return false;
+            if (!r.ReadPod(count) || count > 65536) { outError = "RMDL bad warning count"; return false; }
             ls.warnings.resize(count);
             for (std::string& warn : ls.warnings)
             {

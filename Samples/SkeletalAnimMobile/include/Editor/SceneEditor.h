@@ -36,6 +36,10 @@ namespace RAnimation
         {
             return mModelInstData;
         }
+        const ModelAndInstanceData& ModelData() const
+        {
+            return mModelInstData;
+        }
 
         // -- Mode --
         Editor::Mode GetMode() const

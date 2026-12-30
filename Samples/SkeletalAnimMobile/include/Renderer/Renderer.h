@@ -45,6 +45,12 @@ namespace RAnimation
 
         // Injects unified touch/gamepad camera input (merged with desktop RMB/keyboard in Prepare/Update camera).
         void SetExternalCameraInput(const CameraInput& extInput) { mExternalCameraInput = extInput; }
+        // Sets framebuffer-to-logical UI coordinate scale so desktop RMB mouse deltas stay DPI/RenderScale-invariant.
+        void SetUiCoordinateScale(float scaleX, float scaleY)
+        {
+            mUiScaleX = (scaleX > 0.05f) ? scaleX : 1.0f;
+            mUiScaleY = (scaleY > 0.05f) ? scaleY : 1.0f;
+        }
         // Requests a 1-pixel Pick-ID readback at physical framebuffer coordinates (touch short-tap).
         void RequestPickPixel(uint32_t pixelX, uint32_t pixelY);
 
@@ -136,6 +142,8 @@ namespace RAnimation
 
         bool mFreeCameraUpdatedThisFrame = false;
         bool mThirdPersonInputAppliedThisFrame = false;
+        float mUiScaleX = 1.0f;
+        float mUiScaleY = 1.0f;
         CameraInput mExternalCameraInput{};
         CameraOcclusionFn mCameraOcclusion;
 

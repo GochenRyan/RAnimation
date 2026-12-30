@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include <Platform/MobileDevBridge.h>
 #include <Platform/SDL/SDLPlatform.h>
 #include <Renderer/Renderer.h>
 #include <Renderer/UserInterface.h>
@@ -44,6 +45,7 @@ namespace RAnimation
         bool editorSmoke = false;          // drive the behaviour tree editor with injected input (needs behavior_test)
         uint64_t selectEntity = 0;         // select this entity's instance at start (cameras / editor follow it)
         bool viewMode = false;             // start in View mode (agents run; the editor starts in Edit)
+        bool mobileUi = false;             // --mobile-ui: launch Desktop build directly in Mobile Touch HUD preview mode
         int behaviorBench = 0;             // > 0: spawn this many extra tree agents and time the agent stage
 
         // Ghost & Replay Analyzer CLI (Agent automation & deterministic A/B regression):
@@ -231,11 +233,40 @@ namespace RAnimation
         // Window title without the mode suffix; a "  [edit]" tag is appended while in Edit mode.
         std::string mBaseTitle;
 
+        void tickDevBridgePreFrame();
+        void tickDevBridgePostFrame();
+        std::string buildDevTelemetryJson(bool ok = true, const std::string& message = "") const;
+
         // Mobile runtime state (StepFrame timing, resolution scaling, ProMotion pacing).
         float mResolutionScale = 1.0f;
         int mTargetFps = 60;
         double mLastFrameTimeSec = 0.0;
         bool mFrameClockInitialized = false;
         bool mLastEditModeTitle = false;
+
+        // Live PC <-> Device remote automation & screenshot bridge (Tools/MobileBuild/file_server.py).
+        MobileDevBridge mDevBridge{};
+        struct PendingRemoteInput
+        {
+            bool active = false;
+            int commandId = 0;
+            int totalFrames = 0;
+            int remainingFrames = 0;
+            int captureAtFrame = -1; // >=0: trigger mid-motion screenshot on this elapsed frame
+            std::string captureName;
+            bool captureTriggered = false;
+            bool captureFailed = false;
+            GameplayInputSnapshot snapshot{};
+        };
+        struct PendingRemoteShot
+        {
+            bool active = false;
+            int commandId = 0;
+            int waitFrames = 0;
+            std::string localPath;
+            std::string uploadRelPath;
+        };
+        PendingRemoteInput mRemoteInput{};
+        PendingRemoteShot mRemoteShot{};
     };
 } // namespace RAnimation

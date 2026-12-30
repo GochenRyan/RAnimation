@@ -88,7 +88,7 @@ namespace RAnimation
         layoutDesc.descriptorSets = setDescs;
         layoutDesc.shaderStages = nri::StageBits::VERTEX_SHADER | nri::StageBits::FRAGMENT_SHADER;
 
-        // Owns the shared material pipeline layout â€?exposed on RRenderData for sibling passes
+        // Owns the shared material pipeline layout --exposed on RRenderData for sibling passes
         // (SkinnedMeshDrawPass) and material descriptor set allocation (NRITexture).
         NRI_ABORT_ON_FAILURE(context.NRI.CreatePipelineLayout(context.device,
                                                               layoutDesc,

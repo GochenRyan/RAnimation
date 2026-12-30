@@ -267,10 +267,12 @@ namespace RAnimation
         }
 
         out = ImportedScene{};
-        if (root.contains("camera"))
+        try
         {
-            DeserializeCameraRig(root["camera"], out.camera);
-        }
+            if (root.contains("camera"))
+            {
+                DeserializeCameraRig(root["camera"], out.camera);
+            }
 
         if (root.contains("staticLayers") && root["staticLayers"].is_array())
         {
@@ -340,6 +342,12 @@ namespace RAnimation
 
                 out.instances.push_back(std::move(inst));
             }
+        }
+        }
+        catch (const std::exception& e)
+        {
+            fmt::print(stderr, fg(fmt::color::red), "ImportSceneFromUsd(mobile) JSON schema error '{}': {}\n", scenePath, e.what());
+            return false;
         }
 
         return true;

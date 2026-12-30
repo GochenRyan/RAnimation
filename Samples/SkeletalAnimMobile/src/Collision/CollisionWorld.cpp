@@ -1035,21 +1035,32 @@ namespace RAnimation
 
             glm::vec3 curFoot = startFootPos;
 
-            // 0) Initial depenetration pass: push horizontally out of static walls, and when grounded on a
-            // walkable slope steeper than arccos(r / (r + kFootClearance)) (~24.6 deg for r=0.30, c=0.03),
-            // lift vertically out of the slope in one shot so CastShape iterations start cleanly unpenetrated.
+            // 0) Initial depenetration pass: when grounded on a walkable slope/ramp steeper than
+            // arccos(r / (r + kFootClearance)) (~24.6 deg for r=0.30, c=0.03), lift vertically out of
+            // the slope FIRST and re-query CollideShape before applying horizontal wall depenetration.
+            // Otherwise, concrete stair noses buried just beneath a StairRamp get pushed horizontally
+            // downhill (+Z) every frame before the ramp lift clears them, causing periodic speed drops
+            // going upstairs and surges going downstairs.
             {
                 JPH::CollideShapeSettings colSettings;
                 colSettings.mBackFaceMode = JPH::EBackFaceMode::IgnoreBackFaces;
                 colSettings.mMaxSeparationDistance = 0.0f;
-                JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> colCollector;
-                const JPH::RMat44 startXf = JPH::RMat44::sTranslation(
-                        JPH::RVec3(curFoot.x, curFoot.y + centerOffsetY, curFoot.z));
-                physics->GetNarrowPhaseQuery().CollideShape(
-                        &capsule, JPH::Vec3::sOne(), startXf, colSettings, JPH::RVec3::sZero(), colCollector, bpFilter, layerFilter);
-                glm::vec3 depenXZ(0.0f);
-                float maxSlopeLift = 0.0f;
                 const float maxAllowedSlopeLift = std::max(maxStepHeight, r * 0.6f);
+
+                auto runCollide = [&](const glm::vec3& foot,
+                                      JPH::AllHitCollisionCollector<JPH::CollideShapeCollector>& collector)
+                {
+                    const JPH::RMat44 xf = JPH::RMat44::sTranslation(
+                            JPH::RVec3(foot.x, foot.y + centerOffsetY, foot.z));
+                    physics->GetNarrowPhaseQuery().CollideShape(
+                            &capsule, JPH::Vec3::sOne(), xf, colSettings, JPH::RVec3::sZero(), collector, bpFilter, layerFilter);
+                };
+
+                JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> colCollector;
+                runCollide(curFoot, colCollector);
+
+                float maxSlopeLift = 0.0f;
+                glm::vec3 depenXZ(0.0f);
                 for (const JPH::CollideShapeResult& cr : colCollector.mHits)
                 {
                     if (cr.mPenetrationDepth <= 1e-4f)
@@ -1081,8 +1092,43 @@ namespace RAnimation
                         if (std::fabs(push.z) > std::fabs(depenXZ.z)) depenXZ.z = push.z;
                     }
                 }
+
+                if (maxSlopeLift > 0.0f)
+                {
+                    curFoot.y += maxSlopeLift;
+                    // Re-evaluate horizontal depenetration at the lifted position so stair noses
+                    // cleared by the ramp lift never impart spurious downhill pushes.
+                    JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> liftedCollector;
+                    runCollide(curFoot, liftedCollector);
+                    depenXZ = glm::vec3(0.0f);
+                    for (const JPH::CollideShapeResult& cr : liftedCollector.mHits)
+                    {
+                        if (cr.mPenetrationDepth <= 1e-4f)
+                        {
+                            continue;
+                        }
+                        const glm::vec3 penAxis = ToGlm(cr.mPenetrationAxis);
+                        const float len = glm::length(penAxis);
+                        if (len <= 1e-6f)
+                        {
+                            continue;
+                        }
+                        const glm::vec3 n = -penAxis / len;
+                        if (n.y >= minGroundNormalY)
+                        {
+                            continue;
+                        }
+                        const glm::vec3 nXZ(n.x, 0.0f, n.z);
+                        const float nXZLen = glm::length(nXZ);
+                        if (nXZLen > 1e-4f)
+                        {
+                            const glm::vec3 push = (nXZ / nXZLen) * std::min(cr.mPenetrationDepth + 0.002f, r);
+                            if (std::fabs(push.x) > std::fabs(depenXZ.x)) depenXZ.x = push.x;
+                            if (std::fabs(push.z) > std::fabs(depenXZ.z)) depenXZ.z = push.z;
+                        }
+                    }
+                }
                 curFoot += depenXZ;
-                curFoot.y += maxSlopeLift;
             }
 
             glm::vec3 remaining(desiredDeltaXZ.x, 0.0f, desiredDeltaXZ.z);
@@ -1128,7 +1174,8 @@ namespace RAnimation
 
                 const glm::vec3 penAxis = ToGlm(hit.mPenetrationAxis);
                 const float penLen = glm::length(penAxis);
-                glm::vec3 n = penLen > 1e-6f ? (-penAxis / penLen) : glm::vec3(0.0f, 1.0f, 0.0f);
+                const glm::vec3 penN = penLen > 1e-6f ? (-penAxis / penLen) : glm::vec3(0.0f, 1.0f, 0.0f);
+                glm::vec3 n = penN;
                 // Prefer exact geometric normal for MeshShape/BoxShape when available
                 {
                     JPH::BodyLockRead lock(physics->GetBodyLockInterface(), hit.mBodyID2);
@@ -1143,7 +1190,12 @@ namespace RAnimation
                 }
 
                 // Walkable slope or StairRamp (grounded only): climb up along the ramp normal and keep sliding forward.
-                if (grounded && n.y >= minGroundNormalY)
+                // Require penN.y >= minGroundNormalY too, and exclude flat horizontal step-tops above startFootPos.y
+                // (n.y > 0.95 && contactY > startFootPos.y + 0.01) so climbing a sharp 90-deg step edge routes through
+                // Step-Up with headroom/height validation and sets out.steppedUp = true all the way onto the tread.
+                const bool isHigherFlatStepCorner =
+                        (n.y > 0.95f) && (static_cast<float>(hit.mContactPointOn2.GetY()) > startFootPos.y + 0.01f);
+                if (grounded && n.y >= minGroundNormalY && penN.y >= minGroundNormalY && !isHigherFlatStepCorner)
                 {
                     const float neededLift = std::max(0.0f, -(n.x * remaining.x + n.z * remaining.z) / std::max(n.y, 0.25f));
                     curFoot.y += std::min(neededLift + 0.012f, std::max(0.05f, maxStepHeight));
@@ -1157,10 +1209,39 @@ namespace RAnimation
                     const float wantLift = maxStepHeight + 0.02f;
                     float availLift = wantLift;
                     {
-                        JPH::ShapeCastResult upHit;
-                        if (castHorizontal(curFoot, glm::vec3(0.0f, wantLift, 0.0f), upHit))
+                        // Upward headroom check: use AllHitCollisionCollector so a t=0 graze against a side wall
+                        // or lower step corner (upNy >= -0.1) never sets EarlyOutFraction=0 and masks a real
+                        // low ceiling above.
+                        const glm::vec3 upStart = curFoot + glm::vec3(0.0f, kSkin, 0.0f);
+                        const float upTravel = std::max(0.0f, wantLift - kSkin);
+                        if (upTravel > 1e-4f)
                         {
-                            availLift = std::max(0.0f, upHit.mFraction * wantLift - kSkin);
+                            const JPH::RMat44 upXf = JPH::RMat44::sTranslation(
+                                    JPH::RVec3(upStart.x, upStart.y + centerOffsetY, upStart.z));
+                            const JPH::RShapeCast upSc = JPH::RShapeCast::sFromWorldTransform(
+                                    &capsule, JPH::Vec3::sOne(), upXf, JPH::Vec3(0.0f, upTravel, 0.0f));
+                            JPH::AllHitCollisionCollector<JPH::CastShapeCollector> upCollector;
+                            physics->GetNarrowPhaseQuery().CastShape(
+                                    upSc, scSettings, JPH::RVec3::sZero(), upCollector, bpFilter, layerFilter);
+                            float minUpFrac = 1.0f;
+                            bool hasCeiling = false;
+                            for (const JPH::ShapeCastResult& uh : upCollector.mHits)
+                            {
+                                const glm::vec3 upPenAxis = ToGlm(uh.mPenetrationAxis);
+                                const float upPenLen = glm::length(upPenAxis);
+                                const float upNy = upPenLen > 1e-6f ? (-upPenAxis.y / upPenLen) : -1.0f;
+                                // Only downward-facing ceiling/overhang normals restrict upward headroom;
+                                // side-wall or floor grazes (upNy >= -0.05) must never block Step-Up.
+                                if (upNy < -0.05f)
+                                {
+                                    hasCeiling = true;
+                                    minUpFrac = std::min(minUpFrac, uh.mFraction);
+                                }
+                            }
+                            if (hasCeiling)
+                            {
+                                availLift = std::max(0.0f, minUpFrac * upTravel);
+                            }
                         }
                     }
                     if (availLift > 0.03f)
@@ -1168,21 +1249,92 @@ namespace RAnimation
                         const glm::vec3 liftedFoot = curFoot + glm::vec3(0.0f, availLift, 0.0f);
                         JPH::ShapeCastResult liftedHit;
                         const bool blockedHigh = castHorizontal(liftedFoot, remaining, liftedHit);
+                        const float remMag = glm::length(remaining);
                         const float advanceFrac = blockedHigh
-                                                          ? std::max(0.0f, liftedHit.mFraction - std::min(liftedHit.mFraction, kSkin / glm::length(remaining)))
+                                                          ? std::max(0.0f, liftedHit.mFraction - std::min(liftedHit.mFraction, kSkin / remMag))
                                                           : 1.0f;
                         if (advanceFrac > 0.10f)
                         {
                             const glm::vec3 candXZ = curFoot + remaining * advanceFrac;
-                            TerrainRayHit groundHit;
-                            const glm::vec3 probeFrom(candXZ.x, curFoot.y + availLift, candXZ.z);
-                            const glm::vec3 probeTo(candXZ.x, curFoot.y - 0.05f, candXZ.z);
-                            if (RayCastTerrainImpl(probeFrom, probeTo, groundHit, /*includeRamps=*/true) &&
-                                groundHit.normal.y >= minGroundNormalY &&
-                                groundHit.point.y > curFoot.y + 0.01f &&
-                                groundHit.point.y <= curFoot.y + availLift)
+                            const glm::vec3 liftedCand = liftedFoot + remaining * advanceFrac;
+
+                            // Probe 1: Validate the step/landing surface just past the riser contact point
+                            // along the inward horizontal contact normal (independent of speed and framerate).
+                            const glm::vec3 wnRawStep(penN.x, 0.0f, penN.z);
+                            const float wnLenStep = glm::length(wnRawStep);
+                            const glm::vec3 intoStepDir = (wnLenStep > 1e-5f) ? (-wnRawStep / wnLenStep) : (remaining / remMag);
+                            const glm::vec3 contactPt = ToGlm(hit.mContactPointOn2);
+                            const glm::vec3 stepProbeXZ(contactPt.x + intoStepDir.x * 0.03f, 0.0f, contactPt.z + intoStepDir.z * 0.03f);
+                            TerrainRayHit stepTopHit;
+                            const bool hasStepTop =
+                                    RayCastTerrainImpl(glm::vec3(stepProbeXZ.x, curFoot.y + availLift, stepProbeXZ.z),
+                                                       glm::vec3(stepProbeXZ.x, startFootPos.y - 0.05f, stepProbeXZ.z),
+                                                       stepTopHit,
+                                                       /*includeRamps=*/true) &&
+                                    stepTopHit.normal.y >= minGroundNormalY &&
+                                    stepTopHit.point.y > startFootPos.y + 1e-3f &&
+                                    stepTopHit.point.y <= curFoot.y + availLift &&
+                                    stepTopHit.point.y <= startFootPos.y + maxStepHeight + 0.04f;
+
+                            // Probe 2: Walkable ground directly beneath the advanced capsule center
+                            // (reach down by maxStepHeight + 0.05 m so climbing a tall un-ramped step still sees the lower tread).
+                            TerrainRayHit centerHit;
+                            const bool hasCenterGround =
+                                    RayCastTerrainImpl(glm::vec3(candXZ.x, curFoot.y + availLift, candXZ.z),
+                                                       glm::vec3(candXZ.x, startFootPos.y - (maxStepHeight + 0.05f), candXZ.z),
+                                                       centerHit,
+                                                       /*includeRamps=*/true) &&
+                                    centerHit.normal.y >= minGroundNormalY &&
+                                    centerHit.point.y <= curFoot.y + availLift;
+
+                            const bool centerSteppedUp = hasCenterGround && centerHit.point.y > curFoot.y + 0.01f;
+                            if (centerSteppedUp || (hasStepTop && hasCenterGround))
                             {
-                                curFoot = glm::vec3(candXZ.x, groundHit.point.y, candXZ.z);
+                                // Settle the lifted capsule downward onto supporting geometry using AllHit so a
+                                // side-wall graze at t=0 (downNy ~ 0) never catapults the character to liftedCand.y.
+                                float settledY = centerHit.point.y;
+                                const float maxVerifiedStepY = std::max(
+                                        centerHit.point.y,
+                                        hasStepTop ? stepTopHit.point.y : centerHit.point.y);
+                                const float downDist = availLift + 0.05f;
+                                {
+                                    const JPH::RMat44 downXf = JPH::RMat44::sTranslation(
+                                            JPH::RVec3(liftedCand.x, liftedCand.y + centerOffsetY, liftedCand.z));
+                                    const JPH::RShapeCast downSc = JPH::RShapeCast::sFromWorldTransform(
+                                            &capsule, JPH::Vec3::sOne(), downXf, JPH::Vec3(0.0f, -downDist, 0.0f));
+                                    JPH::AllHitCollisionCollector<JPH::CastShapeCollector> downCollector;
+                                    physics->GetNarrowPhaseQuery().CastShape(
+                                            downSc, scSettings, JPH::RVec3::sZero(), downCollector, bpFilter, layerFilter);
+                                    const float maxAllowedDownY =
+                                            std::min(curFoot.y + availLift + 0.01f, maxVerifiedStepY + 0.01f);
+                                    float bestDownFrac = 2.0f;
+                                    for (const JPH::ShapeCastResult& dh : downCollector.mHits)
+                                    {
+                                        const glm::vec3 dPenAxis = ToGlm(dh.mPenetrationAxis);
+                                        const float dPenLen = glm::length(dPenAxis);
+                                        const float dNy = dPenLen > 1e-6f ? (-dPenAxis.y / dPenLen) : 0.0f;
+                                        if (dNy <= 0.15f)
+                                        {
+                                            continue;
+                                        }
+                                        if (dh.mFraction <= 0.0f && dNy < minGroundNormalY)
+                                        {
+                                            continue;
+                                        }
+                                        const float downY = liftedCand.y - dh.mFraction * downDist;
+                                        if (downY > maxAllowedDownY)
+                                        {
+                                            continue;
+                                        }
+                                        bestDownFrac = std::min(bestDownFrac, dh.mFraction);
+                                    }
+                                    if (bestDownFrac <= 1.0f)
+                                    {
+                                        const float downY = liftedCand.y - bestDownFrac * downDist;
+                                        settledY = std::max(settledY, downY);
+                                    }
+                                }
+                                curFoot = glm::vec3(candXZ.x, settledY, candXZ.z);
                                 remaining *= (1.0f - advanceFrac);
                                 out.steppedUp = true;
                                 didStepUp = true;
@@ -1212,6 +1364,76 @@ namespace RAnimation
                 else
                 {
                     remaining = glm::vec3(0.0f);
+                }
+            }
+
+            // If grounded and the horizontal sweep moved over a step edge in front of the character
+            // (capsule bottom is flush with the upper tread while capsule center is still just behind the lip),
+            // preserve the capsule's supporting height so ground-ray snapping cannot drop it back down into the
+            // solid step. Filter out side-wall t=0 hits (no elevator bug), cap supY <= curFoot.y + 1e-3f, and
+            // require contact ahead of motion direction (no coyote hover when walking down off a step).
+            const glm::vec2 movedXZ(curFoot.x - startFootPos.x, curFoot.z - startFootPos.z);
+            if (grounded && !out.steppedUp && glm::length(movedXZ) > 1e-5f)
+            {
+                const float probeDown = maxStepHeight + 0.05f;
+                const glm::vec3 supStart = curFoot + glm::vec3(0.0f, 0.02f, 0.0f);
+                const float supTravel = probeDown + 0.02f;
+                const JPH::RMat44 supXf = JPH::RMat44::sTranslation(
+                        JPH::RVec3(supStart.x, supStart.y + centerOffsetY, supStart.z));
+                const JPH::RShapeCast supSc = JPH::RShapeCast::sFromWorldTransform(
+                        &capsule, JPH::Vec3::sOne(), supXf, JPH::Vec3(0.0f, -supTravel, 0.0f));
+                JPH::AllHitCollisionCollector<JPH::CastShapeCollector> supCollector;
+                physics->GetNarrowPhaseQuery().CastShape(
+                        supSc, scSettings, JPH::RVec3::sZero(), supCollector, bpFilter, layerFilter);
+
+                float bestSupFrac = 2.0f;
+                float bestSupY = 0.0f;
+                for (const JPH::ShapeCastResult& sh : supCollector.mHits)
+                {
+                    const glm::vec3 sPenAxis = ToGlm(sh.mPenetrationAxis);
+                    const float sPenLen = glm::length(sPenAxis);
+                    const float sNy = sPenLen > 1e-6f ? (-sPenAxis.y / sPenLen) : 0.0f;
+                    if (sNy <= 0.15f)
+                    {
+                        continue;
+                    }
+                    if (sh.mFraction <= 0.0f && sNy < minGroundNormalY)
+                    {
+                        continue;
+                    }
+                    const float supY = supStart.y - sh.mFraction * supTravel;
+                    if (supY > curFoot.y + 1e-3f ||
+                        supY <= startFootPos.y - 0.02f ||
+                        supY > startFootPos.y + maxStepHeight + 0.04f)
+                    {
+                        continue;
+                    }
+                    const glm::vec3 supContact = ToGlm(sh.mContactPointOn2);
+                    const glm::vec2 toContactXZ(supContact.x - curFoot.x, supContact.z - curFoot.z);
+                    if (glm::dot(toContactXZ, movedXZ) <= 0.0f)
+                    {
+                        continue;
+                    }
+                    if (sh.mFraction < bestSupFrac)
+                    {
+                        bestSupFrac = sh.mFraction;
+                        bestSupY = supY;
+                    }
+                }
+
+                if (bestSupFrac <= 1.0f)
+                {
+                    TerrainRayHit cHit;
+                    if (RayCastTerrainImpl(glm::vec3(curFoot.x, curFoot.y + 0.10f, curFoot.z),
+                                           glm::vec3(curFoot.x, curFoot.y - probeDown, curFoot.z),
+                                           cHit,
+                                           /*includeRamps=*/true) &&
+                        cHit.normal.y > 0.95f &&
+                        bestSupY > cHit.point.y + 0.005f)
+                    {
+                        curFoot.y = bestSupY;
+                        out.steppedUp = true;
+                    }
                 }
             }
 
